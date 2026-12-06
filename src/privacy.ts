@@ -15,14 +15,48 @@ function clean(value: string): string {
     .replace(/(https?:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1[Redacted]@')
     .replace(/\b(password|passwd|secret|token|api[-_]?key|authorization)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;&]+)/gi, '$1=[Redacted]')
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[Redacted]')
+    .replace(/(?<![A-Za-z0-9])\+[1-9]\d{0,2}[ .-]\(\d{2,4}\)[ .-]?\d{3,4}[ .-]\d{3,4}(?![A-Za-z0-9])/g, '[Redacted]')
+    .replace(/(?<![A-Za-z0-9])\+[1-9]\d{0,2}(?:[ .-]\d{2,5}){2,4}(?![A-Za-z0-9])/g, '[Redacted]')
+    .replace(/(?<![A-Za-z0-9])\+[1-9]\d{6,14}(?![A-Za-z0-9])/g, '[Redacted]')
+    .replace(/(?<![A-Za-z0-9])(?:\(\d{3}\)[ .-]?\d{3}[ .-]\d{4}|(?:1[ .-])?\d{3}[ .-]\d{3}[ .-]\d{4})(?![A-Za-z0-9])/g, '[Redacted]')
     .replace(/(\/(?:home|Users)\/|[A-Z]:\\Users\\)[^/\\\s]+/gi, '$1[Redacted]');
 }
-function scrub(value: unknown, key = ''): unknown {
-  if (secretKey.test(key)) return '[Redacted]';
-  if (typeof value === 'string') return clean(value);
-  if (Array.isArray(value)) return value.map(item => scrub(item));
-  if (obj(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [clean(k), scrub(v, k)]));
-  return value;
+function compilePatterns(patterns?: RegExp[]): RegExp[] {
+  return (patterns ?? []).slice(0, 50).filter((p): p is RegExp => p instanceof RegExp)
+    .map(p => new RegExp(p.source, p.flags.includes('g') ? p.flags : p.flags + 'g'));
+}
+function scrubString(value: string, redact: boolean, values: string[], patterns: RegExp[]): string {
+  let out = redact ? clean(value) : value;
+  for (const secret of values) out = out.split(secret).join('[Redacted]');
+  for (const pattern of patterns) { pattern.lastIndex = 0; out = out.replace(pattern, '[Redacted]'); }
+  return out;
+}
+function compileRules(rules: RedactionOptions = {}) {
+  return {
+    keys: new Set((rules.keys ?? []).slice(0, 100).map(k => k.toLowerCase())),
+    values: (rules.values ?? []).slice(0, 100).filter(v => typeof v === 'string' && v.length > 0 && v.length <= 2048).sort((a, b) => b.length - a.length),
+    paths: (rules.paths ?? []).slice(0, 100).map(p => p.split('.')),
+    patterns: compilePatterns(rules.patterns)
+  };
+}
+export function redactText(value: string, redact = true, rules: RedactionOptions = {}): string {
+  const { values, patterns } = compileRules(rules);
+  return scrubString(value, redact, values, patterns);
+}
+export function redactData<T>(value: T, redact = true, rules: RedactionOptions = {}): T {
+  const { keys, values, paths, patterns } = compileRules(rules);
+  const walk = (input: unknown, path: string[]): unknown => {
+    const key = path.at(-1) ?? '';
+    if (redact && secretKey.test(key)) return '[Redacted]';
+    if (typeof input === 'string') {
+      if (keys.has(key.toLowerCase()) || paths.some(p => p.length === path.length && p.every((s, i) => s === '*' || s === path[i]))) return '[Redacted]';
+      return scrubString(input, redact, values, patterns);
+    }
+    if (Array.isArray(input)) return input.map((v, i) => walk(v, [...path, String(i)]));
+    if (obj(input)) return Object.fromEntries(Object.entries(input).map(([k, v]) => [scrubString(k, redact, values, patterns), walk(v, [...path, k])]));
+    return input;
+  };
+  return walk(value, []) as T;
 }
 export function prepareEvent(value: unknown, redact = true, rules: RedactionOptions = {}): TraceEvent | null {
   try {
@@ -68,30 +102,28 @@ export function prepareEvent(value: unknown, redact = true, rules: RedactionOpti
     if (event.trace) event.trace = traceOnly(event.trace);
     if (event.spans) event.spans = event.spans.map(s => ({ ...traceOnly(s), name: s.name, op: s.op,
       start_timestamp: s.start_timestamp, timestamp: s.timestamp, status: s.status }));
-    const safe = (redact ? scrub(event) : event) as TraceEvent;
-    applyRules(safe, rules);
-    safe.fingerprint = fingerprint([safe.type ?? (safe.exception ? 'exception' : 'message'), safe.exception?.type,
-      safe.message, safe.exception?.frames.slice(0, 5).map(f => [f.filename, f.function]) ?? []]);
-    if (redact || Object.keys(rules).length) return prepareEvent(safe, false);
-    return safe;
+    const hasRules = Object.keys(rules).length > 0;
+    if (redact || hasRules) applyRules(event, redact, rules);
+    event.fingerprint = fingerprint([event.type ?? (event.exception ? 'exception' : 'message'), event.exception?.type,
+      event.message, event.exception?.frames.slice(0, 5).map(f => [f.filename, f.function]) ?? []]);
+    if (redact || hasRules) return prepareEvent(event, false);
+    return event;
   } catch { return null; }
 }
 function traceOnly(t: NonNullable<TraceEvent['trace']>) {
   return { trace_id: t.trace_id, span_id: t.span_id, ...(t.parent_span_id ? { parent_span_id: t.parent_span_id } : {}) };
 }
-function applyRules(event: TraceEvent, rules: RedactionOptions): void {
-  const keys = new Set((rules.keys ?? []).slice(0, 100).map(k => k.toLowerCase()));
-  const values = (rules.values ?? []).slice(0, 100).filter(v => typeof v === 'string' && v.length > 0 && v.length <= 2048).sort((a, b) => b.length - a.length);
-  const paths = (rules.paths ?? []).slice(0, 100).map(p => p.split('.'));
+function applyRules(event: TraceEvent, redact: boolean, rules: RedactionOptions): void {
+  const { keys, values, paths, patterns } = compileRules(rules);
   const walk = (value: unknown, path: string[]): unknown => {
     const key = path.at(-1) ?? '';
+    if (redact && secretKey.test(key)) return '[Redacted]';
     if (typeof value === 'string') {
       if (keys.has(key.toLowerCase()) || paths.some(p => p.length === path.length && p.every((s, i) => s === '*' || s === path[i]))) return '[Redacted]';
-      for (const secret of values) value = (value as string).split(secret).join('[Redacted]');
-      return value;
+      return scrubString(value, redact, values, patterns);
     }
     if (Array.isArray(value)) return value.map((v, i) => walk(v, [...path, String(i)]));
-    if (obj(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [values.reduce((s, secret) => s.split(secret).join('[Redacted]'), k), walk(v, [...path, k])]));
+    if (obj(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [scrubString(k, redact, values, patterns), walk(v, [...path, k])]));
     return value;
   };
   // Only content fields are configurable: IDs, timestamps and numeric positions stay valid.
@@ -108,4 +140,5 @@ function applyRules(event: TraceEvent, rules: RedactionOptions): void {
   if (rules.allowTags) event.tags = Object.fromEntries(Object.entries(event.tags).filter(([k]) => rules.allowTags!.includes(k)));
 }
 export function redactEvent(value: unknown, rules?: RedactionOptions): TraceEvent | null { return prepareEvent(value, true, rules); }
+
 

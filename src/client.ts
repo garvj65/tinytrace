@@ -2,7 +2,7 @@ import { buildEvent, text } from './event.js';
 import { prepareEvent } from './privacy.js';
 import { mapFrames } from './sourcemaps.js';
 import { randomHex } from './utils.js';
-import type { Breadcrumb, Options, Scope, SpanData, TraceEvent } from './types.js';
+import type { AgentSpanTags, Breadcrumb, LatencyBreakdown, Options, Scope, SpanData, TraceEvent, TraceSpanOptions } from './types.js';
 import type { DeliveryQueue } from './queue.js';
 interface InternalScope extends Scope { spans?: SpanData[]; captured?: Set<unknown>; failed?: boolean; sampled?: boolean }
 export interface ScopeRuntime {
@@ -96,7 +96,28 @@ export class ScopeClient {
       }
     });
   }
+  traceSpan<T>(options: TraceSpanOptions, callback: (scope: ScopeClient) => T | Promise<T>): Promise<T> {
+    return this.startSpan({ name: options.name, op: options.op ?? 'ai.span' }, scope => {
+      for (const [k, v] of Object.entries(options.tags ?? {})) if (v !== undefined) scope.setTag(k, v);
+      return callback(scope);
+    });
+  }
+  recordLatencyBreakdown(breakdown: LatencyBreakdown, tags?: AgentSpanTags): Record<string, string> {
+    const recorded: Record<string, string> = {};
+    for (const [k, v] of Object.entries(tags ?? {})) if (v !== undefined) this.setTag(k, v);
+    const parts: string[] = [];
+    for (const [stage, ms] of Object.entries(breakdown ?? {})) {
+      if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) continue;
+      const val = String(Math.round(ms * 100) / 100);
+      this.setTag(`latency.${stage}`, val);
+      recorded[`latency.${stage}`] = val;
+      parts.push(`${stage}=${val}ms`);
+    }
+    if (parts.length) this.addBreadcrumb({ category: 'latency', message: parts.join(' ') });
+    return recorded;
+  }
   flush(timeout?: number): Promise<boolean> { return this.transport?.flush(timeout) ?? Promise.resolve(true); }
   persist(): Promise<boolean> { return this.transport?.persist() ?? Promise.resolve(true); }
   getStats() { return this.transport?.stats() ?? { queued: 0, sent: 0, dropped: 0, persisted: 0, replayed: 0, storageErrors: 0, deferred: 0 }; }
 }
+

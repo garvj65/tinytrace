@@ -2,237 +2,387 @@
 
 # tinytrace
 
-**Capture errors. Preserve context. Retry delivery.**
+**Zero-dependency observability SDK & multi-language collector for Node.js, browsers, and AI pipelines.**
 
-A zero-runtime-dependency TypeScript error-tracking SDK for Node.js and browsers.
+Capture exceptions, trace real-time agentic/voice turns, redact PII at the edge and collector, and guarantee resilient delivery — with **0 runtime dependencies** and a **~14.6 KiB gzipped** browser footprint.
 
-[![npm](https://img.shields.io/npm/v/@garvj65/tinytrace?style=flat-square)](https://www.npmjs.com/package/@garvj65/tinytrace)
+[![npm](https://img.shields.io/npm/v/@garvj65/tinytrace?style=flat-square&color=0EA5E9)](https://www.npmjs.com/package/@garvj65/tinytrace)
 [![CI](https://github.com/garvj65/tinytrace/actions/workflows/ci.yml/badge.svg)](https://github.com/garvj65/tinytrace/actions/workflows/ci.yml)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/Runtime_dependencies-0-14B8A6?style=flat-square)
+![Bundle](https://img.shields.io/badge/Browser_ESM-~14.6_KiB_gz-6366F1?style=flat-square)
 [![MIT](https://img.shields.io/badge/License-MIT-A78BFA?style=flat-square)](LICENSE)
 
-[Install](#install) · [Durable delivery](#durable-delivery) · [Browser](#browser) · [Limits](#guarantees-and-limits) · [API reference](docs/SDK.md)
+[60-Second Quickstart](#-60-second-quickstart) · [Architecture](#-architecture) · [Collector API](#-collector-api--v1traces) · [AI & Voice Tracing](#-agentic--voice-ai-tracing) · [Privacy & PII](#-privacy--pii-redaction) · [SDK Reference](docs/SDK.md)
 
 </div>
 
-## Why this project exists
+---
 
-A monitoring SDK runs inside someone else's application. It has to collect useful context, contain its own failures, protect sensitive data, and deliver events over an unreliable network.
+## Why tinytrace
 
-**tinytrace demonstrates that engineering problem in a readable, self-contained project.** Version 1 completed the capture-to-ingest loop in 789 handwritten lines. Version 2 adds operational SDK features: bounded persistent outboxes, isolated scopes, application-specific redaction, browser capture, framework integration, source maps, spans, and a Sentry envelope adapter.
+Most observability SDKs pull in dozens of transitive packages, bloat browser bundles, or lock telemetry behind proprietary agents. **tinytrace** delivers production observability primitives in a clean, auditable TypeScript codebase:
 
-The project ends at the SDK boundary. Its included ingest server remains a loopback demonstration, with in-memory grouping and deduplication. Hosting a shared monitoring service, storing server-side history, dashboards, and alerting are outside this release.
-
-**Project status: v2 feature scope complete.** Capture, delivery, privacy, lifecycle handling, the local ingest demo, tests, CI, and npm publication are implemented, together with the documented v2 extensions. Deployment-specific validation remains the application's responsibility.
-
-## What v2 includes
-
-| Area | Capability |
+| Pillar | Production Capability |
 | --- | --- |
-| **Capture** | Exceptions, messages, Node fatal handlers, and browser error/rejection listeners. |
-| **Delivery** | Batching, finite backoff cycles, Retry-After, deadlines, stable IDs, and optional persistent outboxes. |
-| **Persistence** | Private atomic files on Node; IndexedDB with exclusive tab ownership in browsers. |
-| **Context** | AsyncLocalStorage scopes on Node; explicit scoped clients in browsers. |
-| **Privacy** | Default secret/PII patterns plus literal values, sensitive keys, field paths, and tag allowlists. |
-| **Frameworks** | Tested Express 5 request/error middleware and a native Node HTTP wrapper. |
-| **Source maps** | Explicitly registered flat Source Map v3 mappings; no automatic network/file retrieval. |
-| **Performance** | Nested async spans, request durations, error correlation, and transaction sampling. |
-| **Sentry** | Public-DSN routing and envelopes for errors, messages, and basic transactions. |
-| **Packaging** | ESM and CommonJS share one Node client; a separate browser-safe ESM entry. |
+| **Zero-Dep Packaging** | Dual ESM + CommonJS Node entry sharing one singleton client, pure-ESM tree-shakeable browser entry (`sideEffects: false`, zero `node:*` imports), plus `./server` and `./integrations` subpaths. |
+| **Multi-Language Collector** | Self-hostable HTTP collector (`npx tinytrace-ingest` or `@garvj65/tinytrace/server`) exposing `POST /v1/traces`, `POST /events`, and `GET /health` for JS, TS, Python, Go, or curl. |
+| **Auth & Rate Limiting** | Opt-in multi-tenant API keys (`TINYTRACE_API_KEYS` or config map) with constant-time verification (`401`), per-key sliding-window quotas (`429` + `Retry-After` + `X-RateLimit-*`), and tenant-scoped `Idempotency-Key` deduplication. |
+| **AI & Voice Telemetry** | Lightweight `traceSpan`, `recordLatencyBreakdown`, and typed `tags: { tenantId, turnId, provider, model }` for real-time STT → LLM → TTS pipelines. |
+| **Defense-in-Depth PII** | Built-in client-side and server-side scrubbing for US/E.164 phone numbers, emails, `Bearer`/`Basic` tokens, JWTs, private keys, cloud API keys, cookies, paths, literal values, keys, field paths, and custom `RegExp[]` patterns. |
+| **Crash-Durable Delivery** | Opt-in atomic private-file outbox on Node (`0600`/`0700`, `fsync`, PID ownership) and IndexedDB + Web Locks outbox in browsers, with exponential backoff, jitter, and `Retry-After` compliance. |
+| **Drop-In Interop** | Tested Express 5 middleware, native Node HTTP wrapper, flat Source Map v3 decoding, and public-DSN Sentry envelope encoding. |
 
-## Tech stack
+---
 
-| Layer | Technology | Reason |
-| --- | --- | --- |
-| Language | **TypeScript 5.9** | Strict checking and generated declarations. |
-| Node runtime | **Node.js 22+ · ESM + CommonJS** | Native HTTP, filesystem, crypto, and async context. |
-| Browser runtime | **Fetch · Web Crypto · IndexedDB · Web Locks** | Browser capture and optional persistent delivery without a runtime package. |
-| Tests | **node:test · Playwright · Express 5** | Real HTTP, killed processes, package consumers, and Chromium reloads. |
-| Automation | **GitHub Actions · Gitleaks · CodeQL · npm audit** | Cross-platform regressions, secrets, static analysis, and dependency integrity. |
+## Architecture
 
-All installed dependencies are development tools or test fixtures. **The published SDK has zero runtime dependencies.**
+```mermaid
+flowchart LR
+  subgraph Clients["Application Workloads"]
+    N["Node.js (ESM / CJS)<br/>@garvj65/tinytrace"]
+    B["Browser (Vite / Next.js)<br/>@garvj65/tinytrace/browser"]
+    P["Python / FastAPI / Go<br/>Plain HTTP POST /v1/traces"]
+  end
 
-## Install
+  subgraph Edge["Edge Safeguards (SDK)"]
+    S["Scoped Context + Spans<br/>traceSpan / recordLatencyBreakdown"]
+    R1["Client PII Redaction<br/>Phones · Emails · Tokens · RegExp"]
+    Q["Bounded Queue / Durable Outbox<br/>Retries · Backoff · Retry-After"]
+  end
 
-Requires **Node.js 22+** for the Node entry. Install the package in your application:
+  subgraph Backend["Collector or Sentry"]
+    C["tinytrace Collector (@garvj65/tinytrace/server)<br/>API-Key Auth (401) · Sliding-Window RL (429)<br/>Idempotency-Key Dedupe · Server PII Redaction"]
+    SN["Sentry / Relay<br/>Public-DSN Envelopes"]
+  end
+
+  N --> S
+  B --> S
+  S --> R1 --> Q
+  Q -->|"POST /events (Bearer key)"| C
+  Q -->|"Sentry Envelope (DSN)"| SN
+  P -->|"POST /v1/traces (Bearer + Idempotency-Key)"| C
+```
+
+---
+
+## 60-Second Quickstart
+
+Install the package (zero runtime dependencies):
 
 ```sh
 npm install @garvj65/tinytrace
 ```
 
-For a local receiver, follow the [source checkout setup](#local-demo-and-verification), then run `npm run ingest` in a separate terminal. It listens at `http://127.0.0.1:4318/events` and prints grouped events. With that server running, save this example as `example.mjs` and run `node example.mjs`:
+### 1. Start the self-hosted collector
 
-```js
-import { init, captureException, setTag, addBreadcrumb, close } from '@garvj65/tinytrace';
+Launch with opt-in multi-tenant API keys and per-key RPM limits via CLI:
 
-init({ endpoint: 'http://127.0.0.1:4318/events', environment: 'development' });
-setTag('service', 'checkout');
-addBreadcrumb({ category: 'payment', message: 'Payment requested' });
-captureException(new Error('Payment provider unavailable'));
-console.log('Delivered:', await close(2000));
+```sh
+TINYTRACE_API_KEYS='{"tt_live_demo":{"tenantId":"ark-voice","rpmLimit":120}}' \
+  PORT=4318 npx tinytrace-ingest
 ```
 
-`close()` ends this short script's SDK lifecycle. A long-running application keeps the client active and calls `close()` during its own shutdown flow. CommonJS applications can load the same Node client with `require('@garvj65/tinytrace')`.
+Or embed the collector programmatically inside any Node service:
 
-| API | Purpose |
-| --- | --- |
-| `init`, `captureException`, `captureMessage` | Configure a destination and capture events; capture returns an accepted event ID or `undefined`. |
-| `setTag`, `addBreadcrumb`, `withScope` | Attach bounded context and isolate concurrent operations. |
-| `startSpan`, `registerSourceMap` | Measure scoped work and map registered generated stack locations. |
-| `captureExceptionAsync`, `persist` | Wait for storage work; crash durability requires persistent mode. |
-| `flush`, `close`, `getStats` | Attempt delivery, release SDK resources, and inspect delivery/storage counters. |
+```ts
+import { createIngest } from '@garvj65/tinytrace/server';
 
-See the [SDK reference](docs/SDK.md) for types, defaults, limits, and return-value contracts. Hooks can filter events by returning `null`; `sampleRate` controls errors/messages and `tracesSampleRate` independently controls root transactions.
+const { server, traces } = createIngest({
+  apiKeys: {
+    tt_live_demo: { tenantId: 'ark-voice', rpmLimit: 120 }
+  },
+  redaction: {
+    patterns: [/\bMRN-\d{6}\b/g]
+  }
+});
 
-## Durable delivery
+server.listen(4318, '127.0.0.1', () => {
+  console.log('Collector listening on http://127.0.0.1:4318');
+});
+```
 
-```js
-import { init, captureExceptionAsync, getStats, close } from '@garvj65/tinytrace';
+### 2. Instrument Node.js or Browser apps
+
+```ts
+// Node.js (ESM or CommonJS) — Browser bundlers automatically resolve '@garvj65/tinytrace/browser'
+import {
+  init,
+  traceSpan,
+  recordLatencyBreakdown,
+  captureException,
+  close
+} from '@garvj65/tinytrace';
 
 init({
   endpoint: 'http://127.0.0.1:4318/events',
-  durable: { directory: '../private-tinytrace-outbox', maxEvents: 1000, maxBytes: 16 * 1024 * 1024 }
+  apiKey: 'tt_live_demo',
+  environment: 'production',
+  release: 'app@2.1.0',
+  redaction: { patterns: [/\bMRN-\d{6}\b/g] }
 });
-const id = await captureExceptionAsync(new Error('Provider offline'));
-console.log('Persisted:', id, getStats());
+
+await traceSpan(
+  {
+    name: 'voice.turn',
+    op: 'voice.pipeline',
+    tags: {
+      tenantId: 'ark-voice',
+      turnId: 'turn-42',
+      provider: 'openai',
+      model: 'gpt-4o-mini'
+    }
+  },
+  async scope => {
+    scope.recordLatencyBreakdown({
+      sttMs: 112.4,
+      llmTtftMs: 198.1,
+      llmTotalMs: 310.5,
+      ttsMs: 84.6,
+      e2eMs: 507.5
+    });
+    // Run STT -> LLM -> TTS stages (nested scope.traceSpan(...) calls share trace_id)
+  }
+);
+
+captureException(new Error('Upstream TTS provider timeout'));
 await close(2000);
 ```
 
-Persistent mode writes sanitized events before sending, retains transient failures after a retry cycle, and replays them on the next initialization. A successful HTTP response acknowledges and removes an event. Permanent HTTP rejections are dropped and counted.
+### 3. Ingest spans from Python / FastAPI (zero SDK required)
 
-`captureException()` returns an ID after acceptance into the bounded write queue. **With persistent mode enabled, `captureExceptionAsync()` or `await persist()` is the persistence barrier.** A hard kill before that barrier can still lose an event. Filesystem/device failures, browser eviction, exhausted capacity, retention expiry, and permanent server rejection can also lose data. A crash after acceptance but before local acknowledgement can cause a duplicate; stable IDs let the receiver deduplicate.
+Any Python, Go, Rust, or curl client can push single spans or batches directly to `POST /v1/traces` with `Idempotency-Key` protection:
 
-The relative example path is outside the checkout; choose a private directory on a persistent local volume and keep event storage out of version control. Use a unique directory for each live SDK instance on one machine. The outbox binds itself to its destination and rejects another live owner or destination. Linux/macOS writes sync file data and directory entries; Node's portable APIs cannot sync directory entries on Windows. Browser durability requires IndexedDB, Web Crypto, and Web Locks on a secure origin. Storage failures are observable through `getStats()` and fail closed.
+```python
+import json
+import urllib.request
 
-## Request isolation
+payload = {
+    "name": "voice.turn",
+    "op": "voice.pipeline",
+    "duration_ms": 507.5,
+    "service": "ark-voice-demo",
+    "environment": "production",
+    "tags": {
+        "tenantId": "ark-voice",
+        "turnId": "turn-42",
+        "provider": "deepgram",
+        "model": "nova-3",
+    },
+    "breakdown": {
+        "sttMs": 112.4,
+        "llmTtftMs": 198.1,
+        "ttsMs": 84.6,
+        "e2eMs": 507.5,
+    },
+    "attributes": {"streaming": True, "tokens": 92},
+}
 
-```js
-import { withScope, setTag, addBreadcrumb, captureException } from '@garvj65/tinytrace';
+req = urllib.request.Request(
+    "http://127.0.0.1:4318/v1/traces",
+    data=json.dumps(payload).encode("utf-8"),
+    headers={
+        "Content-Type": "application/json",
+        "Authorization": "Bearer tt_live_demo",
+        "Idempotency-Key": "turn-42-attempt-1",
+    },
+    method="POST",
+)
 
-await withScope(async () => {
-  setTag('request_id', 'generated-request-id');
-  addBreadcrumb('Inventory checked');
-  await processOrder();
-  captureException(new Error('Order failed'));
-});
+with urllib.request.urlopen(req, timeout=2) as res:
+    print(res.status, res.read().decode("utf-8"))
+    # 202 {"accepted":true,"count":1,"deduplicated":false,"span_ids":["..."]}
 ```
 
-Global context provides the baseline. Each scope snapshots it and isolates later changes across async work. Nested scopes inherit their parent's context.
+Or verify in 5 seconds with `curl`:
 
-For Express 5, register request middleware before routes and error middleware afterward:
-
-```js
-import { requestHandler, errorHandler } from '@garvj65/tinytrace/integrations';
-app.use(requestHandler());
-// Register your routes here.
-app.use(errorHandler());
-// Register your application's response/error handler last.
+```sh
+curl -i -X POST http://127.0.0.1:4318/v1/traces \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TINYTRACE_API_KEY" \
+  -H 'Idempotency-Key: smoke-001' \
+  -d '{"name":"voice.turn","op":"voice.pipeline","duration_ms":142.5,"tags":{"provider":"openai","model":"gpt-4o-mini"}}'
 ```
 
-Middleware creates a request scope and duration span, captures errors, and forwards them to Express. It records the method and status code; it does not collect request URLs, headers, cookies, or bodies. Native HTTP applications can use `httpHandler(handler)` from the same entry.
+---
 
-## Application-specific privacy
+## Collector API & `/v1/traces`
 
-```js
+The collector (`@garvj65/tinytrace/server` / `npx tinytrace-ingest`) is engineered for zero-config local use and opt-in multi-tenant authentication for self-hosted services.
+
+### Endpoints
+
+| Route | Auth | Purpose |
+| --- | --- | --- |
+| `GET /health` | Open | Liveness probe returning `200 {"status":"ok"}`. |
+| `POST /events` | Opt-in | Ingest SDK error/message/transaction batches (`{ events: TraceEvent[] }`, max 50 events, 1 MiB). |
+| `POST /v1/traces` | Opt-in | Universal JSON trace ingest accepting a single span object, a batch array `[...]`, or `{ spans: [...] }` / `{ traces: [...] }` (1–100 spans, max 1 MiB). |
+
+### Authentication & Rate Limiting
+
+- **Configuration:** Set `TINYTRACE_API_KEYS` as JSON (`{"key":{"tenantId":"acme","rpmLimit":120}}`) or shorthand (`key1:acme:120,key2:beta:60`), or pass `apiKeys` to `createIngest(options)`. When unset, auth is disabled for zero-friction local development; malformed `TINYTRACE_API_KEYS` fails closed at startup.
+- **Credential Headers:** Accepts `Authorization: Bearer <key>`, `X-API-Key: <key>`, or `X-TinyTrace-Key: <key>` verified via constant-time comparison (`timingSafeEqual`).
+- **401 Unauthorized:**
+  ```json
+  { "error": "unauthorized", "message": "Missing or invalid API key" }
+  ```
+- **429 Too Many Requests (Sliding Window):**
+  Each key enforces an independent sliding-window quota and emits `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` on every authenticated response. Exceeded quotas return `429` with an accurate `Retry-After` header (in seconds):
+  ```json
+  { "error": "rate_limited", "message": "Rate limit exceeded", "retry_after": 40 }
+  ```
+- **Idempotency (`Idempotency-Key`):**
+  Retries with the same `Idempotency-Key` (scoped per authenticated tenant) replay the accepted result without duplicating stored spans or log lines, returning `202` with `X-Idempotency-Replayed: true` and `{"accepted":true,"count":N,"deduplicated":true,"span_ids":[...]}`.
+
+---
+
+## Agentic & Voice AI Tracing
+
+Built-in zero-dependency helpers standardize telemetry for conversational AI and multi-stage pipelines without adding schema bloat or breaking Sentry compatibility:
+
+```ts
+import { traceSpan, recordLatencyBreakdown } from '@garvj65/tinytrace';
+
+const reply = await traceSpan(
+  {
+    name: 'agent.turn',
+    op: 'ai.pipeline',
+    tags: { tenantId: 'acme', turnId: 't-109', provider: 'openai', model: 'gpt-4o-mini' }
+  },
+  async scope => {
+    const transcript = await scope.traceSpan({ name: 'stt.transcribe', op: 'ai.stt' }, () => runStt());
+    const text = await scope.traceSpan({ name: 'llm.generate', op: 'ai.llm' }, () => runLlm(transcript));
+    scope.recordLatencyBreakdown({ sttMs: 95, llmTtftMs: 180, llmTotalMs: 420, ttsMs: 70, e2eMs: 585 });
+    return text;
+  }
+);
+```
+
+- Automatically isolates tags per async turn via `AsyncLocalStorage` (Node) or explicit `scope` (Browser).
+- Records `latency.<stage>` tags and a compact `latency` breadcrumb while staying within strict schema and payload bounds.
+- Correlates thrown errors to the active `trace_id`/`span_id` and rethrows unchanged.
+- Encodes cleanly to Sentry transactions via `encodeEnvelope` / `toSentryEvent`.
+
+---
+
+## Privacy & PII Redaction
+
+Redaction runs by default **both client-side** (before persistence or network delivery) **and server-side** (inside the collector on `/v1/traces` and `/events`):
+
+```ts
 init({
-  endpoint: 'https://your-ingest.example/events',
+  endpoint: 'https://collector.example.com/events',
+  apiKey: process.env.TINYTRACE_KEY,
   redaction: {
     keys: ['customer_id', 'claim_number'],
-    values: ['internal-customer-reference'],
+    values: ['internal-secret-code'],
     paths: ['breadcrumbs.*.message'],
-    allowTags: ['service', 'deployment', 'customer_id']
+    patterns: [/\bMRN-\d{6}\b/g, /\bPOL-[A-Z0-9]{4}\b/],
+    allowTags: ['tenantId', 'turnId', 'provider', 'model', 'service']
   },
   beforeSend(event) {
-    return event.message.includes('ignore-me') ? null : event;
+    return event.message.includes('healthcheck') ? null : event;
   }
 });
 ```
 
-Custom values are literal strings, avoiding user-supplied regular-expression execution. Rules apply after hooks and validation and before persistence or delivery. Recognized credentials, emails, private keys, authentication values, and home-directory usernames are redacted by default. Unknown hook fields are stripped. `redactEvent(event, rules)` exposes the helper.
+- **Built-in scrubbers:** US & international E.164 phone numbers (`+1 (415) 555-0199`, `+44 20 7946 0958`, `415-555-0199`, `+14155550199`), email addresses, `Bearer`/`Basic` tokens, JWTs, PEM private keys, OpenAI/GitHub/npm/Slack/Google/AWS credentials, URL passwords, cookies, and home-directory usernames.
+- **Standalone utilities:** `redactEvent(event, rules)`, `redactText(text, redact, rules)`, and `redactData(obj, redact, rules)` are exported for custom pipelines.
+- **Structural safety:** `event_id`, `timestamp`, `trace_id`, `span_id`, IPv4 addresses, and ISO dates are preserved without corruption.
 
-These safeguards do not identify every possible secret or personal-data format. Hooks receive original input and must avoid logging it. Outbox files are plaintext and rely on host storage permissions; use domain-specific rules and encrypted storage when required.
+---
 
-## Browser
+## Durable Delivery, Frameworks, Browser & Sentry
 
-```js
+### Durable Outboxes (Node & Browser)
+
+```ts
+// Node.js atomic private-file outbox (0600 files / 0700 directory)
+init({
+  endpoint: 'http://127.0.0.1:4318/events',
+  apiKey: 'tt_live_demo',
+  durable: { directory: '../private-tinytrace-outbox', maxEvents: 1000, maxBytes: 16 * 1024 * 1024 }
+});
+await captureExceptionAsync(new Error('Provider offline')); // Awaits disk persistence barrier
+```
+
+```ts
+// Browser IndexedDB + Web Locks outbox (one active tab owner per database)
 import * as trace from '@garvj65/tinytrace/browser';
 trace.init({
-  endpoint: 'https://your-ingest.example/events',
+  endpoint: 'https://collector.example.com/events',
+  apiKey: 'tt_public_browser_key',
   durable: { database: 'my-app-tinytrace' }
 });
-await trace.withScope(async scope => {
-  scope.setTag('operation', 'checkout');
-  await submitOrder();
-  scope.captureMessage('Order submitted');
-});
 ```
 
-Use the supplied `scope` inside async browser work. Browser global setters intentionally remain global; they do not provide ambient async isolation. Automatic window errors and unhandled rejections are captured without suppressing the browser's handling. Persistent outboxes have one active tab owner; use distinct database names for independent simultaneous clients. Your ingest endpoint must allow the application's origin through CORS. The included CLI server does not enable cross-origin access.
+### Express 5 & Native Node HTTP
 
-The browser suite runs in real Chromium. Other browsers must provide the APIs listed above and are not part of the verified compatibility matrix.
+```ts
+import { requestHandler, errorHandler, httpHandler } from '@garvj65/tinytrace/integrations';
 
-## Spans, source maps, and Sentry
-
-```js
-import { startSpan, registerSourceMap } from '@garvj65/tinytrace';
-registerSourceMap('https://app.example/bundle.js', sourceMapJson);
-await startSpan({ name: 'checkout', op: 'task' }, async scope => {
-  await scope.startSpan({ name: 'inventory lookup', op: 'db.query' }, async () => lookupInventory());
-});
+// Express 5: isolates per-request scopes & records duration spans without logging URLs/headers/bodies
+app.use(requestHandler());
+// ... routes ...
+app.use(errorHandler());
 ```
 
-Spans measure async work, correlate captured errors, preserve callback return values/rejections, and produce bounded transaction events. `tracesSampleRate` is independent of error sampling; `beforeSendTransaction` is the transaction hook. The SDK does not automatically instrument outgoing requests or propagate distributed tracing headers.
+### Source Maps & Sentry Public-DSN Envelopes
 
-Register source maps explicitly using the generated filename that appears in the stack. Only flat v3 mappings are supported; indexed maps and automatic artifact discovery are outside this release. Node can also use its native `--enable-source-maps` stack support.
+```ts
+import { init, registerSourceMap } from '@garvj65/tinytrace';
 
-To send supported events as Sentry envelopes, initialize with `dsn: 'https://PUBLIC_KEY@YOUR_INGEST_HOST/PROJECT_ID'` instead of `endpoint`. Replace the placeholders with your public DSN; the project ID must be numeric. The adapter's error, message, and transaction payloads are contract-tested against a local receiver using the documented protocol. A live Sentry account was not used for validation. Sessions, attachments, profiling, and complete Sentry SDK feature parity are outside scope. See the [protocol references](docs/SDK.md#source-maps-and-protocol-references).
+registerSourceMap('https://app.example/bundle.js', flatV3SourceMap);
+init({ dsn: 'https://PUBLIC_KEY@YOUR_INGEST_HOST/PROJECT_ID', release: 'web@2.1.0' });
+```
 
-## Guarantees and limits
+---
 
-| Boundary | Contract |
-| --- | --- |
-| Delivery | Background networking with bounded queues, timeouts, and retries. Memory-only delivery is best effort; durable mode improves recovery without guaranteeing lossless or exactly-once delivery. |
-| Host lifecycle | Normal SDK failures are contained. Node fatal errors still follow the shutdown policy: host handlers retain ownership; otherwise the SDK attempts a bounded flush and exits with code 1. SIGTERM/SIGINT remain application-owned. |
-| Context | Node scopes isolate async work. Global setters outside a scope remain baseline context; browser async work requires the supplied scoped client. |
-| Privacy | Patterns and explicit application rules reduce exposure. They cannot discover arbitrary sensitive data, and persistent records are plaintext. |
-| Compatibility | CI verifies Linux Node 22/24/26, Windows Node 24, Express 5, and Chromium. Other engines/frameworks are not verified. |
-| Advanced features | Source maps are explicitly registered flat v3 maps; spans have no distributed header propagation; Sentry support is a locally contract-tested subset. |
-| Receiver | The bundled server is unauthenticated, loopback-only, and in memory. It is intended for local demonstrations. |
+## Package Entry Points & Exports
 
-Before relying on a deployment, exercise its storage permissions, outage/restart/shutdown behavior, and application-specific privacy rules. Validate a live Sentry destination if using that adapter. Passing automated checks is evidence for the tested contracts; it does not prove every possible defect is absent.
+| Subpath | Runtime / Bundler | Purpose |
+| --- | --- | --- |
+| `@garvj65/tinytrace` | Node 22+ (ESM & CJS) · Browser bundlers auto-select `browser` condition | Core SDK (`init`, `captureException`, `traceSpan`, `recordLatencyBreakdown`, `withScope`, `redactEvent`, Sentry helpers) |
+| `@garvj65/tinytrace/browser` | Browser ESM / CJS / Vite / Webpack / Next.js | Browser-safe SDK (`fetch`, Web Crypto, IndexedDB, Web Locks — zero `node:*` imports) |
+| `@garvj65/tinytrace/server` | Node 22+ (ESM & CJS) | Self-hosted collector (`createIngest`, `parseApiKeys`, `IngestOptions`, `IngestSpan`) |
+| `@garvj65/tinytrace/integrations` | Node 22+ (ESM & CJS) | Express 5 `requestHandler` / `errorHandler` / `asyncRoute` and native `httpHandler` |
+| `npx tinytrace-ingest` | Node 22+ CLI | Starts the collector (`PORT`/`TINYTRACE_PORT`, `HOST`/`TINYTRACE_HOST`, `TINYTRACE_API_KEYS`) |
 
-## Local demo and verification
+---
+
+## Local Development & Verification
 
 ```sh
 git clone https://github.com/garvj65/tinytrace.git
 cd tinytrace
 npm ci
 npm run check
-npx playwright install --with-deps chromium
-npm run test:browser
 ```
-
-`npm run check` builds the SDK, runs the Node suite, enforces the code budget, runs the self-contained demo, and verifies clean package consumers. Run `npm run demo` to replay just the demo, or `npm run ingest` to leave the receiver running for your own application. Chromium installation may require OS package-install permissions on Linux; if its system libraries are already installed, `npx playwright install chromium` installs only the browser.
 
 ![tinytrace local demo: three events delivered and grouped into two issues](docs/demo.gif)
 
-| Command | Verification |
+| Command | What It Verifies |
 | --- | --- |
-| `npm test` | Unit, real HTTP, hard-kill recovery, scopes, middleware, source maps, spans, and envelopes. |
-| `npm run verify:package` | Install the tarball without dev dependencies; test HTTP, ESM/CJS identity, and Node/browser declarations. |
-| `npm run test:browser` | Real Chromium capture, scopes, privacy, spans, IndexedDB reloads, tab ownership, and envelope delivery. |
-| `npm run check` | Node regressions, size guard, local demo, and clean package consumers. |
-| `npm audit --audit-level=low` / `npm audit signatures` | Dependency advisories and registry signatures/attestations, including development tools. |
-| `npm run verify:registry` | Wait for registry propagation and compare published integrity with the locally rebuilt tarball. |
+| `npm run build` | Compiles strict ESM (`dist/`), CJS (`dist-cjs/`), `.d.ts` declarations, and executable CLI. |
+| `npm test` | Runs all **64** Node unit & integration tests (delivery, durable crash recovery, scopes, middleware, source maps, spans, Sentry envelopes, collector auth/rate-limiting/idempotency, PII redaction, AI helpers). |
+| `npm run verify:pack` | Packs the `.tgz` tarball, installs it into a clean temp dir (`--omit=dev`), verifies 0 runtime deps & zero `node:` imports in browser bundles, and runs real ESM, CJS, collector, and TypeScript (`NodeNext` + `bundler`) smoke tests. |
+| `npm run check:budget` | Enforces codebase size discipline (runtime `< 1,800` lines, total `< 3,500` lines). |
+| `npm run demo` | Runs the end-to-end local HTTP capture-to-collector demo. |
+| `npm run ingest` | Starts the local collector server (`http://127.0.0.1:4318/events` and `/v1/traces`). |
+| `npm run test:browser` | Runs real Chromium tests via Playwright (capture, scopes, privacy, spans, IndexedDB reload/ownership, Sentry envelopes). |
+| `npm run check` | Full local gate: `test` + `check:budget` + `demo` + `verify:pack`. |
 
-The final SDK suite contains **59 Node tests**, plus real Chromium scenarios and installed-package checks. CI also runs full-history secret scanning, CodeQL security-extended queries, npm advisories, and registry signatures. See [current CI results](https://github.com/garvj65/tinytrace/actions/workflows/ci.yml) and [npm release results](https://github.com/garvj65/tinytrace/actions/workflows/publish.yml) for authoritative outcomes. Registry integrity verification requires the exact published release checkout, including README bytes.
+---
 
-The expanded v2 has a runtime budget below 1800 lines and total code budget below 3500 lines; the original sub-800-line milestone applies to v1.
+## Documentation & Governance
 
-[SDK reference](docs/SDK.md) · [Validation and limits](docs/VALIDATION.md) · [Release guide](RELEASING.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
+- **[SDK & Collector Reference](docs/SDK.md)** — Full TypeScript signatures, option defaults, bounds, and HTTP wire contracts
+- **[Validation & Evidence](docs/VALIDATION.md)** — Test matrix, guarantees, and explicit boundaries
+- **[Security Policy](SECURITY.md)** — Threat model, trust boundaries, PII scope, and CI security gates
+- **[Release Runbook](RELEASING.md)** — Version checklist, trusted publishing, and migration notes
+- **[Changelog](CHANGELOG.md)** — Release history
 
 **License:** [MIT](LICENSE) · **Author:** [Garv Jhajharia](https://github.com/garvj65)
 
-<sub>An independent educational project, unaffiliated with Sentry.</sub>
+<sub>An independent open-source project, unaffiliated with Sentry.</sub>

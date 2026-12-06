@@ -5,8 +5,10 @@ import { NodeStore } from './node-store.js';
 import type { Options } from './types.js';
 import type { Target } from './sentry.js';
 export class Transport extends DeliveryQueue {
+  private readonly apiKey?: string;
   constructor(endpoint: URL, options: Options, target: Target = { endpoint }) {
     super(target, options, options.durable ? new NodeStore(options.durable, target.dsn ?? endpoint.href) : undefined, options.durable);
+    this.apiKey = options.apiKey;
   }
   protected post(body: string): Promise<PostResult> {
     return new Promise(resolve => {
@@ -17,8 +19,13 @@ export class Transport extends DeliveryQueue {
       };
       const timer = setTimeout(() => done(), this.timeout).unref(); this.cancel = () => done();
       try {
+        const headers: Record<string, string | number> = {
+          'content-type': this.target.dsn ? 'application/x-sentry-envelope' : 'application/json',
+          'content-length': Buffer.byteLength(body)
+        };
+        if (this.apiKey && !this.target.dsn) headers.authorization = `Bearer ${this.apiKey}`;
         req = (this.target.endpoint.protocol === 'https:' ? https : http)(this.target.endpoint, {
-          method: 'POST', agent: false, headers: { 'content-type': this.target.dsn ? 'application/x-sentry-envelope' : 'application/json', 'content-length': Buffer.byteLength(body) }
+          method: 'POST', agent: false, headers
         }, res => {
           const raw = typeof res.headers['retry-after'] === 'string' ? res.headers['retry-after'] : '';
           const hint = raw ? (/^\d+$/.test(raw) ? +raw * 1000 : Date.parse(raw) - Date.now()) : 0;

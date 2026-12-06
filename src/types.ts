@@ -27,6 +27,59 @@ export interface RedactionOptions {
   values?: string[];
   paths?: string[];
   allowTags?: string[];
+  patterns?: RegExp[];
+}
+export interface AgentSpanTags {
+  tenantId?: string;
+  turnId?: string;
+  provider?: string;
+  model?: string;
+  [key: string]: string | undefined;
+}
+export interface TraceSpanOptions {
+  name: string;
+  op?: string;
+  tags?: AgentSpanTags;
+}
+export interface LatencyBreakdown {
+  sttMs?: number;
+  llmTtftMs?: number;
+  llmTotalMs?: number;
+  ttsMs?: number;
+  e2eMs?: number;
+  [stage: string]: number | undefined;
+}
+export interface ApiKeyConfig {
+  tenantId: string;
+  rpmLimit?: number;
+}
+export interface IngestOptions {
+  log?: (line: string) => void;
+  apiKeys?: Record<string, ApiKeyConfig> | Map<string, ApiKeyConfig>;
+  defaultRpmLimit?: number;
+  windowMs?: number;
+  redact?: boolean;
+  redaction?: RedactionOptions;
+  now?: () => number;
+}
+export interface IngestSpan {
+  trace_id: string;
+  span_id: string;
+  parent_span_id?: string;
+  name: string;
+  op: string;
+  status: 'ok' | 'error';
+  start_timestamp: number;
+  timestamp: number;
+  duration_ms: number;
+  tags: Record<string, string>;
+  attributes?: Record<string, string | number | boolean>;
+  breakdown?: Record<string, number>;
+  message?: string;
+  error?: string;
+  service?: string;
+  environment?: string;
+  tenant_id?: string;
 }
 export interface DurableOptions {
   directory: string;
@@ -43,6 +96,7 @@ export interface DeliveryStats {
 export interface Options {
   endpoint?: string;
   dsn?: string;
+  apiKey?: string;
   environment?: string;
   release?: string;
   sampleRate?: number;
@@ -67,4 +121,5 @@ export function bounded(value: unknown, fallback: number, min: number, max: numb
   return typeof value === 'number' && Number.isFinite(value)
     ? Math.max(min, Math.min(max, Math.floor(value))) : fallback;
 }
+
 

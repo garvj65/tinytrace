@@ -1,40 +1,67 @@
-# Releasing tinytrace
+# Release Runbook
 
-The package is `@garvj65/tinytrace`. Version 1.0.0 is the initial published SDK; the 2.x series is the final operational/platform expansion. npm versions are immutable.
+`@garvj65/tinytrace` follows semantic versioning. npm versions are immutable once published.
 
-## Release process
+---
 
-1. Update version in package.json, both root version fields in package-lock.json, and the SDK metadata version in src/sentry.ts (package-consumer tests enforce agreement). Add changelog/migration notes.
-2. Run npm ci --ignore-scripts, npm run check, npm run test:browser, npm audit --audit-level=low, and npm audit signatures. Install the pinned Playwright Chromium binary first if needed.
-3. Open a PR and inspect the exact changed runtime paths, package exports, persistence/privacy contracts, docs, and CI results. The main-branch CI matrix includes browser, security, and CodeQL jobs.
-4. Merge only after those checks succeed. Publish npm runs after trusted main-branch push CI succeeds and checks the exact release SHA again. The workflow uses Node 24 and npm 11.9.0, LF output, and an uncached release install.
-5. Publishing runs package-consumer tests, attaches public provenance, and verifies the registry name/version and SHA-512 tarball integrity against a deterministic local pack. Registry propagation is polled for up to roughly four minutes plus request timeouts.
-6. Inspect the successful release run and npm page. An existing immutable version is skipped and still integrity-verified. A different artifact with the same version fails verification; it must not be overwritten.
+## Pre-Release Checklist
 
-The verifier reads validated stable-version metadata from npm run. Package and SDK metadata versions must agree for future stable versions; registry verification and artifact names are version-independent. The verified tarball is retained as a main CI artifact for 14 days. README/package bytes are part of the immutable artifact: changing them without a version bump means the current tree will no longer reproduce the previous tarball.
+1. **Bump version consistently:**
+   - Update `version` in `package.json` (and run `npm install --package-lock-only` or update both root version fields in `package-lock.json`).
+   - Update `sdk.version` in `src/sentry.ts` so `toSentryEvent(event).sdk.version` matches `package.json` (enforced by `npm run verify:pack`).
+   - Move `[Unreleased]` notes into a dated release heading in `CHANGELOG.md`.
 
-## Publishing authentication
+2. **Run local verification gates:**
+   ```sh
+   npm ci --ignore-scripts
+   npm run check
+   npx playwright install --with-deps chromium
+   npm run test:browser
+   npm audit --audit-level=low
+   npm audit signatures
+   ```
+   `npm run check` executes `npm test`, `npm run check:budget`, `npm run demo`, and `npm run verify:pack` (which tests the real `.tgz` artifact across ESM, CJS, collector, browser module graph, and `NodeNext` + `bundler` TypeScript declarations).
 
-The GitHub repository secret NPM_TOKEN must hold a granular token with package/scope publish access and the noninteractive 2FA policy needed by npm publish. Keep it out of files/chat/logs. Tokens expire; rotate/revoke them through npm and update the repository secret. The secret is passed only to the publish step.
+3. **Review & merge via PR:**
+   - Verify all GitHub Actions jobs pass on the PR: Linux Node 22/24/26, Windows Node 24, Playwright Chromium, Gitleaks, CodeQL (`security-extended`), and npm audit.
+   - Merge to `main`.
 
-After the package exists, npm trusted publishing can replace this bootstrap token. In the package's npm settings, add GitHub Actions with:
+4. **Automated publish & provenance verification:**
+   - `.github/workflows/publish.yml` triggers after trusted `main` CI succeeds, re-verifies the exact head commit SHA, publishes with `--access public --provenance`, and runs `npm run verify:registry` to compare the registry's SHA-512 integrity hash against a deterministic local pack.
+   - Because `README.md` and `docs/*` are inside the published tarball, never edit them post-tag without bumping the version.
+
+---
+
+## Publishing Authentication
+
+- **Bootstrap secret:** Store a granular npm publish token in the repository secret `NPM_TOKEN` (used only in the publish step; rotate periodically).
+- **OIDC Trusted Publishing (recommended):** The publish workflow already requests `id-token: write`. Configure Trusted Publishing on npmjs.com with:
 
 | Field | Value |
 | --- | --- |
-| Organization/user | garvj65 |
-| Repository | tinytrace |
-| Workflow filename | publish.yml |
-| Environment | Blank (no environment is used by this workflow) |
-| Allowed action | Explicitly allow npm publish |
+| Organization / user | `garvj65` |
+| Repository | `tinytrace` |
+| Workflow filename | `publish.yml` |
+| Environment | *(none)* |
+| Allowed action | `npm publish` |
 
-The workflow already grants id-token: write and uses a supported npm/Node toolchain. Validate a new-version publish through OIDC before revoking/removing NPM_TOKEN. Do not try to republish an existing version as a credential test. Consult [current npm trusted-publisher documentation](https://docs.npmjs.com/trusted-publishers/) when making account changes.
+Verify a release via OIDC before revoking `NPM_TOKEN`.
 
-## V1 to v2 migration
+---
 
-Existing Node capture/init/tag/breadcrumb/flush/close calls continue to work, and ESM/CommonJS share a client. Fingerprints change to a portable grouping algorithm, so old/new versions can form different groups. Error and message redaction remains enabled by default. Payloads additionally support browser platform, release, trace contexts, spans, and transaction events; a custom receiver should accept these fields.
+## Upgrade & Migration Notes
 
-Persistent mode is opt-in. Use a private persistent local directory on Node or a distinct browser database per live client; add domain privacy rules before enabling storage. A synchronous capture ID does not confirm disk persistence: use captureExceptionAsync or persist. Transient exhausted retries remain queued in durable mode, so flush/close can return false while recoverable records remain on disk.
+### Upgrading from `2.0.x` to `2.1.0` (100% Backward-Compatible)
 
-Wrap concurrent Node work in withScope or use request middleware. Browser async code must use the callback's explicit scope. beforeSend remains the error/message hook; beforeSendTransaction handles transactions. Source maps must be registered explicitly, or use Node's native source-map flag.
+- All `2.0.x` Node, Browser, Express/HTTP integration, durable outbox, source map, and Sentry envelope APIs continue to work unchanged.
+- **New subpath & CLI:** Import `createIngest` / `parseApiKeys` from `@garvj65/tinytrace/server` or start the collector via `npx tinytrace-ingest`.
+- **Opt-in collector auth:** Existing loopback collectors stay unauthenticated unless `TINYTRACE_API_KEYS` or `apiKeys` is provided.
+- **New AI/voice helpers:** `traceSpan`, `recordLatencyBreakdown`, and typed `AgentSpanTags` are additive and produce standard Sentry-compatible spans/tags/breadcrumbs.
+- **Enhanced PII redaction:** Built-in scrubbers now also redact US and international E.164 phone numbers client-side and server-side, and `redaction.patterns` accepts custom `RegExp[]`.
 
-The browser entry needs an ingest endpoint with an appropriate CORS policy. The included CLI server remains a localhost demo. Public Sentry DSNs use a tested error/message/basic-transaction envelope subset; a live Sentry project must be checked by its owner before relying on that deployment.
+### Upgrading from `1.x` to `2.x`
+
+- Grouping fingerprints use a portable algorithm across Node and browsers.
+- Durable outboxes are opt-in; use `captureExceptionAsync()` or `await persist()` as the disk/IndexedDB persistence barrier.
+- Wrap concurrent Node work in `withScope()` or Express/HTTP middleware; browser async code uses the callback's explicit `scope` argument.
+- `beforeSendTransaction` is separate from `beforeSend`.

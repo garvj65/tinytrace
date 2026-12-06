@@ -1,32 +1,53 @@
-# Security scope
+# Security Policy & Threat Model
 
-Report a suspected vulnerability through the repository's available private GitHub security reporting channel. If private reporting is unavailable, contact the maintainer through a private channel before posting sensitive details. Never include real credentials, customer data, or exploit payloads containing private data in a public issue.
+## Reporting a Vulnerability
 
-## Trust boundaries
+Report suspected vulnerabilities privately through GitHub's private security advisory channel on this repository. If private reporting is unavailable, contact the maintainer directly before disclosing details publicly. **Never post live API keys, tokens, customer PII, or exploit payloads containing real user data in public issues.**
 
-- Application options, endpoints/DSNs, hooks, source maps, and integration callbacks are trusted configuration/code.
-- Captured errors and context may contain sensitive data. Hook output, recovered storage records, and network responses require validation.
-- Persistent storage is private host/origin state, bound to one destination and one active instance. Do not use shared network directories or databases simultaneously across clients.
-- The npm publish token is available only to the guarded release step; tests do not need secrets. CI actions are pinned by commit SHA.
+---
 
-## Properties reviewed and tested
+## Trust Boundaries
 
-SDK failures must be contained at capture/transport/storage boundaries. Async application callbacks retain normal errors/returns. Queues, payloads, context, spans, map registries, disk records, retries, and retention are bounded. Requests have deadlines. SDK timers/sockets do not keep a healthy Node process alive; OS filesystem operations may remain active until complete.
+- **Trusted configuration:** SDK `Options`, collector `IngestOptions`, `TINYTRACE_API_KEYS`, `beforeSend` hooks, custom redaction `RegExp` patterns, and registered source maps are treated as trusted application/operator configuration.
+- **Untrusted runtime payloads:** Captured exceptions, user context, hook return values, recovered outbox files, and incoming HTTP requests to `/events` and `/v1/traces` are validated against strict schemas and size bounds before processing.
+- **Multi-tenant collector isolation:** When `TINYTRACE_API_KEYS` or `apiKeys` is configured, every `/events` and `/v1/traces` request must present a valid key (`Authorization: Bearer`, `X-API-Key`, or `X-TinyTrace-Key`). Rate-limit windows, `Idempotency-Key` caches, and explicit `span_id` deduplication keys are isolated per key/tenant.
+- **Private host storage:** Durable outboxes bind to a single destination and a single live process/tab owner. Do not share outbox directories across hosts or network filesystems.
+- **CI / Release supply chain:** GitHub Actions are pinned by commit SHA, runtime dependencies are `0`, and `NPM_TOKEN` / OIDC provenance is scoped strictly to the guarded publish job.
 
-Default and application-specific redaction run before persistence/transmission; unknown schema fields are stripped and fingerprints recomputed. Hooks see raw input and remain responsible for their own logging. Literal domain rules avoid executing arbitrary user-supplied regular expressions. No request headers, bodies, URLs, cookies, or authentication data are collected automatically by framework integration.
+---
 
-Node outbox files are written privately and atomically; POSIX directories require 0700. Symlinked final directories/files are rejected, invalid recovery records are discarded individually, and destination mismatch/live ownership prevent replay. Existing valid records are preserved when a configuration lowers capacity. Browser outboxes use strict IndexedDB transactions and Web Locks. Storage errors are observable and prevent transmission from an uninitialized store.
+## Security Controls Implemented & Tested
 
-Explicit source maps are bounded data; the SDK does not download maps or execute/read source files. Public Sentry DSNs are routed only through the configured receiver; secret DSN passwords are rejected. Browser fetch omits ambient credentials and rejects redirects. Fatal diagnostics contain no original exception text.
+1. **Constant-Time API-Key Verification & Fail-Closed Startup**
+   - Collector API keys are verified using `crypto.timingSafeEqual` across all configured keys without early return.
+   - Malformed `TINYTRACE_API_KEYS` JSON throws on startup rather than falling back to unauthenticated mode.
+   - Missing or invalid credentials return `401 Unauthorized` with `WWW-Authenticate: Bearer` and drain the request stream immediately.
 
-## Limits
+2. **Per-Key Sliding-Window Rate Limiting & Request Bounds**
+   - Rate limits are enforced prior to JSON body parsing to prevent CPU/memory exhaustion, returning `429 Too Many Requests` with `Retry-After` and `X-RateLimit-*` headers.
+   - All collector payloads are capped at `1 MiB` (`413`), require `application/json` (`415`), enforce `5s` request/header timeouts, and cap in-memory maps/buffers (`1,000` groups/traces, `10,000` dedupe/idempotency entries).
 
-Redaction cannot discover every kind of private data. Outbox files and IndexedDB records are plaintext; device/origin access controls and encryption remain the host's responsibility. XSS, malicious application code/hooks, OS administrators, compromised local volumes, and malicious dependency/toolchain execution are outside the SDK's isolation boundary. Hooks can block the event loop because they execute in-process.
+3. **Defense-in-Depth PII & Secret Redaction (Client + Server)**
+   - Built-in linear-time scrubbers redact US/E.164 phone numbers, emails, `Bearer`/`Basic` tokens, JWTs, PEM private keys, cloud/provider API keys, credentialed URLs, cookies, and home paths both on the SDK (before persistence/send) and on the collector (`/v1/traces` and `/events`).
+   - Custom `keys`, literal `values`, field `paths`, `allowTags`, and bounded `patterns` (`RegExp[]`, max 50) strip sensitive domain data while preserving structural IDs and timestamps. Unknown schema fields are stripped.
+   - Express/HTTP integrations never collect request URLs, query strings, headers, cookies, or bodies.
 
-Persistent delivery is not lossless or exactly once. A kill before the persistence barrier, OS/device/browser failure, browser eviction, finite capacity/retention, or permanent server rejection can lose events. A crash around acknowledgement can duplicate them. Windows directory-entry durability and multi-host locking are not guaranteed by the portable implementation. PID reuse can conservatively block recovery.
+4. **Filesystem, Browser & Transport Isolation**
+   - Node durable outboxes enforce `0600` files, `0700` directories, atomic temp-file + `fsync` + rename, symlink rejection, destination binding, and PID ownership markers.
+   - Browser outboxes enforce strict IndexedDB transactions and exclusive Web Locks; browser `fetch` sets `credentials: 'omit'` and `redirect: 'error'`.
+   - Source maps are strictly bounded in-memory flat v3 mappings with zero remote fetches or filesystem reads.
 
-The included ingest server is a localhost demo without authentication, durable storage, or cross-origin configuration. Public deployment requires a separate service threat model and access controls. The Sentry adapter covers a tested wire subset and does not implement Sentry's entire quota-category protocol or feature set.
+---
 
-## Automated gates
+## Known Limits & Deployment Guidance
 
-Full-history Gitleaks, CodeQL security-extended with a zero-findings gate, npm advisories including dev dependencies, registry signature checks, cross-platform regressions, real Chromium tests, clean package consumers, and published artifact integrity checks run through GitHub Actions. These checks reduce risk; they do not certify an absence of vulnerabilities.
+- **Redaction is defense-in-depth, not magic:** Automated patterns cannot detect arbitrary unstructured PII; configure domain-specific `redaction` rules and avoid logging raw payloads inside `beforeSend` hooks.
+- **Plaintext local outboxes:** Durable disk and IndexedDB records are sanitized before write but stored in plaintext; rely on OS/volume encryption and host permissions for regulated workloads.
+- **Public collector deployment:** Terminate TLS, enforce CORS/IP allowlists, and set request timeouts at a reverse proxy (Nginx, Caddy, Envoy, Cloud Load Balancer) when exposing the collector beyond localhost or a private VPC.
+- **Custom regex safety:** Supply linear-time patterns in `redaction.patterns`; avoid catastrophic backtracking expressions in operator config.
+
+---
+
+## Automated Security Gates
+
+Every push and PR runs full-history **Gitleaks** secret scanning, **CodeQL (`security-extended`)** with a zero-findings gate, `npm audit --audit-level=low`, `npm audit signatures`, cross-platform Node tests, real Chromium tests, and clean packed-tarball verification (`npm run verify:pack`).

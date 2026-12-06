@@ -1,118 +1,188 @@
-# SDK reference — v2
+# SDK & Collector Reference — v2.1
 
-## Entry points
+Complete API contracts, option bounds, wire formats, and operational guarantees for `@garvj65/tinytrace`.
 
-| Entry | Runtime |
+---
+
+## Entry Points
+
+| Entry / Binary | Runtime / Bundler | Notes |
+| --- | --- | --- |
+| `@garvj65/tinytrace` | Node 22+ (ESM & CJS) · Browser bundlers auto-select `browser` condition | Canonical singleton client shared between ESM and CJS in Node. Zero `@types/node` requirement in declarations. |
+| `@garvj65/tinytrace/browser` | Browser ESM / CJS (Vite, Webpack, Next.js) | Pure browser dependency graph (`fetch`, Web Crypto, IndexedDB, Web Locks); zero `node:*` imports. |
+| `@garvj65/tinytrace/server` | Node 22+ (ESM & CJS) | Self-hosted HTTP collector (`createIngest`, `parseApiKeys`, `IngestOptions`, `ApiKeyConfig`, `IngestSpan`). |
+| `@garvj65/tinytrace/integrations` | Node 22+ (ESM & CJS) | Express 5 middleware (`requestHandler`, `errorHandler`, `asyncRoute`) and native Node `httpHandler`. |
+| `npx tinytrace-ingest` | Node 22+ CLI (`bin`) | Starts the collector using `TINYTRACE_PORT`/`PORT`, `TINYTRACE_HOST`/`HOST`, and `TINYTRACE_API_KEYS`. |
+
+The package ships with `"sideEffects": false` and **0 runtime dependencies**. TypeScript declarations are emitted for both ESM (`dist/*.d.ts`) and CommonJS (`dist-cjs/*.d.ts` with `{"type":"commonjs"}`) and verified under both `NodeNext` and `bundler` module resolution.
+
+---
+
+## Core SDK API
+
+| Function | Signature / Contract |
 | --- | --- |
-| `@garvj65/tinytrace` | Node 22+, ESM or CommonJS; both use one canonical client instance. Browser-aware bundlers may select the browser condition. |
-| `@garvj65/tinytrace/browser` | Browser-native ESM, with no Node imports. Chromium is verified. |
-| `@garvj65/tinytrace/integrations` | Express 5 middleware and native Node HTTP wrapper, ESM or CommonJS. TypeScript Node integration consumers need Node type definitions. |
+| `init` | `init(options: Options): void` — Validates `endpoint` or public Sentry `dsn`, disposes any previous client, resets baseline context, and attaches global handlers if enabled. Invalid config fails quietly. |
+| `captureException` | `captureException(value: unknown): string \| undefined` — Builds, sanitizes, and enqueues an exception. Returns the event ID on acceptance into the bounded queue. |
+| `captureExceptionAsync` | `captureExceptionAsync(value: unknown): Promise<string \| undefined>` — Captures and awaits the persistence barrier (`persist()`). With durable storage enabled, a returned ID confirms local write completion. |
+| `captureMessage` | `captureMessage(message: string): string \| undefined` — Captures an informational event with active scope context. |
+| `setTag` | `setTag(key: string, value: string): void` — Attaches a bounded string tag (max 32 tags; keys ≤ 128 chars, values ≤ 256 chars) to the active scope or process baseline. |
+| `addBreadcrumb` | `addBreadcrumb(value: string \| { message: string; category?: string }): void` — Appends a timestamped breadcrumb (FIFO ring of 20; message ≤ 512 chars, category ≤ 128 chars). |
+| `withScope` | `withScope<T>(callback: (scope: ScopeClient) => T, initial?): T` — Clones parent context into an isolated scope. On Node, global SDK calls inside the async call graph automatically bind to the scope via `AsyncLocalStorage`; in browsers, use the supplied `scope` argument. |
+| `startSpan` | `startSpan<T>({ name, op? }, callback: (scope: ScopeClient) => T \| Promise<T>): Promise<T>` — Measures async work in a child trace scope. Nested spans share `trace_id`; root spans emit a bounded transaction (max 100 spans). Thrown errors are captured once per trace and rethrown unchanged. |
+| `traceSpan` | `traceSpan<T>({ name, op?, tags? }: TraceSpanOptions, callback: (scope: ScopeClient) => T \| Promise<T>): Promise<T>` — Agentic/voice AI convenience wrapper over `startSpan` (defaults `op` to `'ai.span'`) that applies typed `AgentSpanTags` (`tenantId`, `turnId`, `provider`, `model`, plus arbitrary string tags) onto the span's isolated scope. Available both top-level and on `ScopeClient`. |
+| `recordLatencyBreakdown` | `recordLatencyBreakdown(breakdown: LatencyBreakdown, tags?: AgentSpanTags): Record<string, string>` — Records finite non-negative stage durations (`sttMs`, `llmTtftMs`, `llmTotalMs`, `ttsMs`, `e2eMs`, or custom stages) as `latency.<stage>` tags plus a compact `latency` breadcrumb. Returns the recorded tag map. Available both top-level and on `ScopeClient`. |
+| `scope.setSpanStatus` | `scope.setSpanStatus('ok' \| 'error'): void` — Marks semantic failures on the active span (HTTP integrations automatically mark `5xx` and aborted responses). |
+| `persist` | `persist(): Promise<boolean>` — Awaits startup replay and queued durable writes. Returns `false` on storage errors; no-op `true` when durable mode is off. |
+| `flush` | `flush(timeout = 2000): Promise<boolean>` — Triggers immediate delivery of eligible queued events up to `timeout` ms. Returns `false` on timeout or any recorded drop/storage failure since init. |
+| `close` | `close(timeout = 2000): Promise<boolean>` — Detaches handlers, flushes up to `timeout`, cancels active sockets, completes pending durable writes, and releases outbox ownership. |
+| `getStats` | `getStats(): DeliveryStats` — Returns `{ queued, sent, dropped, persisted, replayed, storageErrors, deferred }` counters for the current client. |
+| `redactEvent` | `redactEvent(value: unknown, rules?: RedactionOptions): TraceEvent \| null` — Validates, snapshots, redacts, strips unknown fields, and recomputes the fingerprint. |
+| `redactText` | `redactText(value: string, redact?: boolean, rules?: RedactionOptions): string` — Runs built-in PII/secret scrubbers, literal replacements, and custom `RegExp[]` patterns on a string. |
+| `redactData` | `redactData<T>(value: T, redact?: boolean, rules?: RedactionOptions): T` — Recursively redacts strings, arrays, and objects using built-in scrubbers and `RedactionOptions`. |
+| `registerSourceMap` | `registerSourceMap(generatedFilename: string, map: RawSourceMap): boolean` — Registers a bounded flat Source Map v3 for exact stack filename mapping. |
+| `clearSourceMaps` | `clearSourceMaps(): void` — Clears the registered source map cache. |
+| `toSentryEvent` / `encodeEnvelope` | Converts a sanitized `TraceEvent` into a Sentry JSON payload or UTF-8 length-prefixed Sentry envelope. |
 
-The SDK has no runtime dependencies. Node HTTP, async context, and filesystem code are absent from the browser dependency graph. Build output and declarations are generated by TypeScript; the ESM Node facade forwards to the canonical CommonJS implementation to avoid two independent clients in mixed-module applications.
+Before `init()`, capture/context calls are safe no-ops while `withScope`, `startSpan`, and `traceSpan` still execute callbacks normally.
 
-## Public API
+---
 
-| Function | Contract |
+## Client Options
+
+| Option | Default / Behavior |
 | --- | --- |
-| `init(options): void` | Validate HTTP endpoint or public Sentry DSN, dispose the previous client, reset baseline context, and attach enabled handlers. Invalid initialization fails quietly. Close a persistent client before reusing its directory/database. |
-| `captureException(value): string \| undefined` | Build and queue an exception. An ID means accepted for delivery/persistence work, not delivered or synced to storage. |
-| `captureExceptionAsync(value): Promise<string \| undefined>` | Capture, then await the persistence barrier. With a persistent outbox, an ID confirms the write; without it, no crash durability is implied. Previous storage errors conservatively keep this result unsuccessful until reinit. |
-| `captureMessage(message): string \| undefined` | Queue an informational event with context. |
-| `setTag(key, value): void` | Set a bounded string tag on the current scope/baseline. |
-| `addBreadcrumb(string \| {message, category?}): void` | Append a timestamped breadcrumb; retain the latest 20. |
-| `withScope(callback, initial?): T` | Clone context and return the callback's result unchanged. Optional initial tags/breadcrumbs are bounded. Node global API calls follow the async scope. Browser callbacks receive an explicit scoped client. |
-| `startSpan({name, op?}, callback): Promise<T>` | Run async work in a child trace scope. The callback receives a scoped client. Nested spans share a trace; a root emits one bounded transaction. A callback rejection is captured once per trace and rethrown. |
-| `scope.setSpanStatus('ok' \| 'error'): void` | Mark a semantic failure on the active span; HTTP integration marks 5xx and aborted responses. |
-| `persist(): Promise<boolean>` | Wait for recovery and writes queued by this point. False on storage failure. Without persistent storage it is a no-op success, not a disk guarantee. |
-| `flush(timeout=2000): Promise<boolean>` | Attempt immediate delivery of eligible events and wait up to the deadline. False on timeout or any delivery/storage loss since init. Deferred retry hints are not bypassed. |
-| `close(timeout=2000): Promise<boolean>` | Detach SDK handlers, flush, cancel networking, finish accepted writes, and release storage ownership. Persistent unacknowledged data is retained. Filesystem cleanup can outlast the network deadline. |
-| `getStats(): DeliveryStats` | Snapshot queued, sent, dropped, persisted, replayed, storageErrors, and deferred counters for the current client. Counters reset on init/close; retain a snapshot before close if needed. |
-| `redactEvent(value, rules?): TraceEvent \| null` | Validate, snapshot, redact, strip unknown fields, and recompute the grouping fingerprint. |
-| `registerSourceMap(generatedFilename, map): boolean` | Snapshot and validate a flat v3 map. Match stack filenames exactly. Fail quietly on malformed/oversized input. |
-| `clearSourceMaps(): void` | Clear the bounded map registry. Maps otherwise survive client reinitialization. |
-| `toSentryEvent(event)` / `encodeEnvelope(event, dsn)` | Low-level encoding helpers. They assume an already validated/sanitized event; normal capture applies those steps automatically. |
+| `endpoint` | HTTP(S) URL receiving `{ events: [...] }`. Embedded URL credentials are rejected. Mutually exclusive with `dsn`. |
+| `dsn` | Public Sentry DSN (`https://<public_key>@<host>/<numeric_project_id>`). Routes to `/api/<project_id>/envelope/` with one event per envelope. |
+| `apiKey` | Optional Bearer token sent as `Authorization: Bearer <apiKey>` on non-DSN HTTP requests (both Node and Browser transports). |
+| `environment`, `release` | Environment defaults to `process.env.NODE_ENV ?? 'development'` (Node) or `'development'` (Browser). `release` is optional (≤ 128 chars). |
+| `sampleRate` | `1`, clamped `[0, 1]`, applied to errors and messages before event construction and hooks. |
+| `tracesSampleRate` | `1`, clamped `[0, 1]`, applied once per root span independently of `sampleRate`. |
+| `beforeSend`, `beforeSendTransaction` | Synchronous hooks returning `TraceEvent \| null`. Throwing, async, recursive, invalid, or oversized outputs are safely dropped. |
+| `globalHandlers` | `true`. Attaches Node fatal handlers (`uncaughtException`/`unhandledRejection`) or Browser `error`/`unhandledrejection` listeners. |
+| `redact` | `true`. Enables built-in secret & PII scrubbers. Setting `false` disables built-in patterns while still honoring explicit `redaction` rules. |
+| `redaction` | `{ keys?, values?, paths?, patterns?, allowTags? }` — Custom field/literal/path/RegExp redaction and tag allowlist. |
+| `durable` | Opt-in persistent outbox (`{ directory, ... }` on Node; `{ database, ... }` in Browser). |
+| `shutdownTimeout` | `2000` ms (bounded `1–60000`) for Node fatal exit flush. |
+| `batchSize` | `20` (bounded `1–50`; forced to `1` for Sentry DSN). Local JSON batches stay below 1 MiB. |
+| `maxQueue` | `100` (bounded `1–1000`) in-memory capacity, including the active batch. Durable mode uses `durable.maxEvents`. |
+| `flushInterval` | `1000` ms (bounded `1–60000`) background flush timer for partial memory batches. |
+| `requestTimeout` | `2000` ms (bounded `1–60000`) per HTTP request deadline. |
+| `maxRetries` | `3` retries per cycle (bounded `0–10`). |
+| `baseDelay`, `maxDelay` | `200` / `5000` ms (bounded `1–60000`) exponential backoff with jitter. |
 
-Before initialization, capture/context calls are safe no-ops. Scope/span callbacks still execute. SDK boundaries contain normal serialization, hook, transport, and storage failures. User callbacks keep their own return/rejection semantics; an infinite loop in user hook code cannot be isolated by an in-process SDK.
+---
 
-## Options
+## Collector Server API (`@garvj65/tinytrace/server`)
 
-| Option | Default / behavior |
+### Programmatic Usage
+
+```ts
+import { createIngest, parseApiKeys } from '@garvj65/tinytrace/server';
+
+const { server, groups, traces } = createIngest({
+  apiKeys: { 'tt_live_123': { tenantId: 'ark-voice', rpmLimit: 120 } },
+  defaultRpmLimit: 600,
+  windowMs: 60_000,
+  redact: true,
+  redaction: { patterns: [/\bMRN-\d{6}\b/g] },
+  log: line => console.log(line)
+});
+```
+
+`createIngest` also retains full backward compatibility with the v1/v2 signature `createIngest(logFn, options?)`.
+
+### `IngestOptions`
+
+| Option | Default / Behavior |
 | --- | --- |
-| `endpoint` | HTTP(S) URL receiving `{events:[...]}`. URL credentials are rejected. Choose exactly one endpoint or DSN. |
-| `dsn` | Optional Sentry public DSN. Routes to the project's envelope endpoint and puts the DSN in the envelope header. Embedded secret keys are rejected. One event per envelope. |
-| `environment`, `release` | Environment defaults to Node's NODE_ENV or development; browser defaults to development. Release is optional. |
-| `sampleRate` | 1, clamped to [0,1], for errors/messages. Sampling precedes building/hooks. |
-| `tracesSampleRate` | 1 for explicitly started/integration-created root spans, clamped to [0,1]. One decision per trace, independent of error sampling. |
-| `beforeSend`, `beforeSendTransaction` | Separate synchronous hooks; return an event or null. Throwing, asynchronous, recursive, malformed, or oversized results are contained/dropped. Hooks see original values. |
-| `globalHandlers` | true. Node fatal handlers or browser window error/rejection listeners. |
-| `redact` | true for built-in patterns. false disables those patterns but does not disable explicitly configured application rules. |
-| `redaction` | Optional keys, values, paths, and allowTags rules. |
-| `durable` | Disabled by default. Node: directory required. Browser: database required. See outbox options below. |
-| `shutdownTimeout` | Node fatal delivery deadline: 2000 ms, bounded 1–60000. |
-| `batchSize` | 20, bounded 1–50; Sentry mode forces 1. Local-format batches stay below 1 MB. |
-| `maxQueue` | Memory-only capacity 100, bounded 1–1000, including the active batch. Persistent mode uses durable.maxEvents instead. |
-| `flushInterval` | 1000 ms, bounded 1–60000 for partial memory batches. Persistent writes wake delivery promptly. |
-| `requestTimeout` | 2000 ms, bounded 1–60000. |
-| `maxRetries` | 3 after the first attempt per cycle, bounded 0–10. |
-| `baseDelay`, `maxDelay` | 200 / 5000 ms, bounded 1–60000, exponential backoff with jitter. |
+| `log` | `console.log` — Structured line logger called for accepted events and spans. |
+| `apiKeys` | Optional `Record<string, ApiKeyConfig> \| Map<string, ApiKeyConfig>`. When omitted, checks `process.env.TINYTRACE_API_KEYS`. If neither is set, authentication is off. |
+| `defaultRpmLimit` | `600` (bounded `1–1000000`) requests per `windowMs` when an API key omits `rpmLimit`. |
+| `windowMs` | `60000` ms (bounded `100–3600000`) sliding rate-limit window duration. |
+| `redact` | `true` — Enables built-in server-side PII & secret redaction on `/v1/traces` and `/events`. |
+| `redaction` | Optional `RedactionOptions` (`keys`, `values`, `paths`, `patterns`, `allowTags`) applied server-side. |
+| `now` | `Date.now` — Optional clock provider for deterministic rate-limit testing. |
 
-Counts/time options are floored, clamped, and defaulted on nonfinite values. Context limits: 32 tags (128-character keys, 256-character values), 20 breadcrumbs (512-character messages), 32 frames, 2048-character event/exception messages, 100 spans including the root, and 64 KiB serialized event JSON. Snapshots prevent later mutation of queued payloads.
+### `TINYTRACE_API_KEYS` Environment Formats
 
-## Persistent outboxes
+- **JSON object:** `'{"tt_key_a":{"tenantId":"ark","rpmLimit":120},"tt_key_b":"demo"}'`
+- **Comma-separated shorthand:** `'tt_key_a:ark:120,tt_key_b:demo'`
+- Malformed JSON or empty keys throw immediately at startup (fail-closed).
 
-| Option | Default / range |
+### HTTP Endpoints & Status Codes
+
+| Endpoint | Request | Success | Error Codes |
+| --- | --- | --- | --- |
+| `GET /health` | Unauthenticated liveness probe | `200 {"status":"ok"}` | — |
+| `POST /events` | `application/json`, `{ events: TraceEvent[] }` (1–50 events, ≤ 1 MiB) | `202 {"accepted":true}` | `400`, `401`, `413`, `415`, `429` |
+| `POST /v1/traces` | `application/json`, single `IngestSpan`, `IngestSpan[]`, or `{ spans \| traces }` (1–100 spans, ≤ 1 MiB) | `202 {"accepted":true,"count":N,"deduplicated":bool,"span_ids":[...]}` | `400`, `401`, `413`, `415`, `429` |
+
+### `POST /v1/traces` Span Schema
+
+| Field | Required | Constraints / Default |
+| --- | --- | --- |
+| `name` | **Yes** | Non-empty string (≤ 256 chars), PII-redacted. |
+| `op` | No | String (≤ 64 chars), defaults to `'span'`. |
+| `status` | No | `'ok' \| 'error'`, defaults to `'ok'`. |
+| `trace_id`, `span_id`, `parent_span_id` | No | Strings (≤ 64 chars); `trace_id` (32-hex) and `span_id` (16-hex) auto-generated when omitted. |
+| `start_timestamp`, `timestamp` | No | Non-negative finite numbers (`timestamp >= start_timestamp`); default to `now / 1000`. |
+| `duration_ms` | No | Non-negative finite number; computes `timestamp = start_timestamp + duration_ms / 1000` when `timestamp` is omitted. |
+| `tags` | No | Flat record (≤ 32 keys, keys ≤ 128 chars, values coerced ≤ 256 chars); auto-populated with authenticated `tenantId`. |
+| `attributes` | No | Flat `Record<string, string \| number \| boolean>` (≤ 64 keys), PII-redacted. |
+| `breakdown` | No | Flat `Record<string, number>` (≤ 32 non-negative finite stage latencies). |
+| `message`, `error`, `service`, `environment` | No | Bounded strings, PII-redacted. |
+
+### Headers & Deduplication
+
+- **Auth headers accepted:** `Authorization: Bearer <key>`, `X-API-Key: <key>`, `X-TinyTrace-Key: <key>`.
+- **Rate-limit headers returned (when auth enabled):** `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, plus `Retry-After` (seconds) on `429`.
+- **Idempotency (`POST /v1/traces`):** Send `Idempotency-Key: <key>` (≤ 256 chars). Cached per authenticated tenant (bounded to 10,000 keys). Replays return `202`, `X-Idempotency-Replayed: true`, and `deduplicated: true` without re-storing or re-logging.
+- **In-memory bounds:** 1,000 grouped fingerprints (`/events`), 1,000 retained traces (`/v1/traces`), 10,000 deduplicated event IDs, 10,000 deduplicated span IDs, and 10,000 idempotency keys.
+
+---
+
+## Persistent Outboxes
+
+| Option | Default / Range |
 | --- | --- |
-| `directory` / `database` | Required storage location for Node/browser respectively. |
-| `maxEvents` | 1000, bounded 1–10000, including pending writes and delivery. |
-| `maxBytes` | 16 MiB, bounded 1 KiB–64 MiB of stored records. |
-| `maxAge` | 7 days, bounded 1 second–30 days. Expired/corrupt records are removed and counted. |
-| `retryInterval` | 30 seconds between exhausted cycles, bounded 10 ms–1 hour. Server retry hints can defer longer. |
+| `directory` / `database` | Required local directory (Node) or IndexedDB database name (Browser). |
+| `maxEvents` | `1000` (bounded `1–10000`). |
+| `maxBytes` | `16 MiB` (bounded `1 KiB–64 MiB`). |
+| `maxAge` | `7 days` (bounded `1 s–30 days`). |
+| `retryInterval` | `30 s` (bounded `10 ms–1 h`). |
 
-Sanitization precedes storage. The queue waits for a successful persistent write before the first send. Startup validates records and reapplies current privacy rules; invalid records are discarded individually. A lower recovery capacity fails closed and preserves valid records so an operator can restore the previous limits.
+Sanitization runs before storage. Node uses private temporary files (`0600`), atomic rename, `fsync`, `0700` directories, destination binding, and PID ownership markers. Browsers use strict IndexedDB read/write transactions and an exclusive Web Lock per tab. Storage failures fail closed and increment `getStats().storageErrors`.
 
-HTTP 2xx acknowledges an event. Network failures, 408, 429, and 5xx retry within the cycle; exhausted transient failures remain in persistent storage for a later cycle. Permanent non-2xx responses are removed and counted. Memory-only exhausted failures are dropped. Retry-After seconds and HTTP dates are honored; hints beyond the in-cycle budget defer persistent events, and an unrepresentable hint defers until retention expiry. Persisted due times survive restart once written.
+---
 
-Node writes a private temporary file, syncs it, atomically renames it, and syncs the directory on supported systems. Files use 0600 and directories 0700 on POSIX. Existing broad directory permissions, final-directory symlinks, destination mismatch, live owners, and I/O failures prevent delivery from that store. Unique PID ownership markers avoid stale-lock deletion races and permit recovery after a dead process. PID reuse can conservatively block recovery: inspect the old owner before removing a stale marker. Use a unique outbox per process/worker on a local filesystem, not shared across machines or network mounts. Windows ACLs and filesystem/device guarantees remain the host's responsibility.
+## Privacy & PII Redaction
 
-Browser storage uses strict IndexedDB read/write transactions and a Web Lock held for the client lifetime. A competing tab fails closed. Browsers can still evict origin storage or deny it in privacy/quota modes. Use one database per simultaneous client and destination. This SDK does not migrate records between destinations.
+Built-in rules scrub:
+- US & international E.164 phone numbers (`+1 (415) 555-0199`, `+44 20 7946 0958`, `+14155550199`, `(415) 555-0199`, `415-555-0199`)
+- Email addresses
+- `Bearer` / `Basic` authorization headers & JWTs
+- PEM private key blocks & provider tokens (`sk-`, `ghp_`, `github_pat_`, `npm_`, `AIza`, `xox*`, `AKIA`/`ASIA`)
+- URL basic-auth passwords, cookies, key-value credential assignments, and home-directory usernames
 
-No storage system makes capture lossless: kills before the persistence barrier, storage failure/eviction, finite capacity/retention, and permanent receiver rejection remain loss cases. Crashes around acknowledgement can duplicate a delivery. An active batch is never deleted on stop in persistent mode. Background timers and Node sockets do not keep a healthy app alive; filesystem writes can keep it alive until the OS completes them.
+Custom `RedactionOptions`:
+- `keys` (up to 100, case-insensitive)
+- `values` (up to 100 literal substrings ≤ 2048 chars)
+- `paths` (up to 100 dot-separated paths with single-segment `*` wildcard)
+- `patterns` (up to 50 `RegExp` instances, cloned with `g` flag so all occurrences are scrubbed without mutating caller `lastIndex`)
+- `allowTags` (strict tag key allowlist)
 
-## Context and integrations
+Structural fields (`event_id`, `timestamp`, `trace_id`, `span_id`, `parent_span_id`, numeric frame positions) are preserved intact.
 
-Node withScope uses AsyncLocalStorage.run and copies tags/breadcrumbs at scope entry. Nested scopes inherit context; concurrent siblings cannot mutate one another's tags/breadcrumbs. Settings made outside a scope remain the process-wide baseline. A trace shares its bounded span list/captured-error set across children.
+---
 
-Browsers have no standard AsyncLocalStorage equivalent. Always use the callback's scoped client after await; browser global setters remain global. Automatic browser errors have baseline context unless explicitly captured through a retained scope. No monkey-patching of Promise, Fetch, or framework internals is performed.
+## Source Maps & Protocol References
 
-Express requestHandler() belongs before routes; errorHandler() belongs after routes and before the host's error responder. The error handler retains four parameters and forwards the original error. Express 5 async errors reach it normally; asyncRoute(handler) is provided for explicit rejection forwarding. No request URL, body, headers, cookies, or supplied request ID is collected. The transaction finishes on response finish/close, with method/status tags. Spans are basic measurements; there is no outgoing network instrumentation or distributed context propagation.
-
-httpHandler(handler) wraps a native HTTP handler in the same scope. A rejected handler is captured and produces a generic HTTP 500, or destroys an already-started response. The host still owns normal server shutdown.
-
-Node fatal ownership follows v1: an existing/new host exception/rejection handler retains shutdown ownership, including once/prepended handlers; delegation stays until reinit. With no relevant host handler, the SDK attempts a bounded flush then exits 1 with a generic diagnostic. Strict rejection mode is deduplicated. SIGTERM/SIGINT remain application-owned; call persist/close from your shutdown flow as appropriate.
-
-## Privacy
-
-Built-in rules cover recognized credential formats, authentication assignments, provider tokens, private keys, emails, URL passwords, and home-directory usernames. Custom keys match case-insensitively, values are literal replacements, paths use dot-separated field names with * matching one segment, and allowTags permits only listed tag keys. Up to 100 keys/values/paths are processed; values are limited to 2048 characters. Rules affect content fields, including duplicated exception messages, frame filenames/functions, and span names/operations. Structural IDs, timestamps, and numeric positions remain valid.
-
-Examples: keys ['claim_number']; values ['private-business-reference']; paths ['breadcrumbs.*.message', 'exception.frames.*.filename']; allowTags ['service', 'environment']. Literal replacements also sanitize content key names. Unknown event, frame, trace, breadcrumb, and span fields are stripped. Post-redaction output is revalidated; an oversized result is dropped. Fingerprints are stable portable grouping keys, not cryptographic security identities or anonymization. Their algorithm changes from v1.
-
-Pattern/literal rules do not discover arbitrary sensitive data. Hooks receive unredacted input, application loggers are outside SDK control, and outbox contents are plaintext. Protect storage and add domain-specific filters before enabling persistent capture of sensitive workloads.
-
-## Source maps and protocol references
-
-The bounded registry holds at most 100 flat v3 maps, each at most 1 MiB, 100000 mapping segments, and 100000 generated lines; aggregate raw JSON is bounded to 8 MiB and decoded lines/segments to 200000. It decodes base64 VLQ deltas, maps one-based stack positions to original positions, respects unmapped segments, and uses optional original function names. It does not fetch map/source URLs, read arbitrary files, execute source content, or handle indexed maps. Node's --enable-source-maps also works because parsing uses Node's resulting stack string.
-
-The Sentry adapter uses numeric epoch-second timestamps, exception.values, oldest-first frames, breadcrumbs.values, fingerprint arrays, trace contexts, and transaction/span fields. Envelopes contain an event ID, public DSN, sent_at, an item type, exact UTF-8 payload length, and newline-delimited JSON. Browser requests use text/plain with the self-authenticated envelope and omit credentials. This requires a Sentry/Relay version that supports envelope-header authentication (Relay 21.6+). There is no live-account ingestion assertion, server-side source-map upload, sessions, attachments, profiling, complete Sentry SDK compatibility, or Sentry-specific quota-category management.
-
-Primary protocol/design references checked during implementation:
-
-- [Sentry envelopes](https://develop.sentry.dev/sdk/foundations/envelopes/)
-- [Sentry event payloads](https://develop.sentry.dev/sdk/data-model/event-payloads/)
-- [Sentry tracing](https://develop.sentry.dev/sdk/telemetry/traces/)
-- [Node async context](https://nodejs.org/api/async_context.html)
-- [Express 5 error handling](https://expressjs.com/en/5x/guide/error-handling/)
-- [Source Map specification](https://tc39.es/ecma426/)
-
-## Local ingest server
-
-npm run ingest starts 127.0.0.1:4318/events. It accepts up to 50 events and a 1 MiB body, validates a batch before updating groups, returns HTTP 202, and bounds groups to 1000 and dedup IDs to 10000. Counts reset at restart. It is unauthenticated, has no CORS policy for cross-origin browsers, and is intended for local testing only. Supply your own authenticated receiver/storage/access controls for a shared service.
+- Flat Source Map v3 registry bounded to 100 maps (≤ 1 MiB each, ≤ 8 MiB total raw JSON, ≤ 200,000 decoded segments). No remote fetching or filesystem reads.
+- Sentry adapter conforms to:
+  - [Sentry Envelopes](https://develop.sentry.dev/sdk/foundations/envelopes/)
+  - [Sentry Event Payloads](https://develop.sentry.dev/sdk/data-model/event-payloads/)
+  - [Sentry Tracing](https://develop.sentry.dev/sdk/telemetry/traces/)
+  - [Node Async Context](https://nodejs.org/api/async_context.html)
+  - [Express 5 Error Handling](https://expressjs.com/en/5x/guide/error-handling/)
+  - [ECMA-426 Source Map Spec](https://tc39.es/ecma426/)

@@ -15,7 +15,8 @@ for (let attempt = 0; attempt < 24; attempt++) {
   if (attempt < 23) await new Promise(resolve => setTimeout(resolve, 10000));
 }
 assert.ok(published, 'Published version did not become available within the verification window');
-const [local] = JSON.parse(execFileSync(process.execPath, [process.env.npm_execpath, 'pack', '--json', '--ignore-scripts'], { encoding: 'utf8' }));
+const rawLocal = JSON.parse(execFileSync(process.execPath, [process.env.npm_execpath, 'pack', '--json', '--ignore-scripts'], { encoding: 'utf8' }));
+const local = Array.isArray(rawLocal) ? rawLocal[0] : Object.values(rawLocal)[0];
 assert.equal(published.name, name); assert.equal(published.version, version);
 assert.equal(published.dist.integrity, local.integrity, 'Registry tarball differs from the verified local package');
 console.log('Registry version and tarball integrity verified:', name, version);

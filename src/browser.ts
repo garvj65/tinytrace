@@ -2,16 +2,18 @@ import { ScopeClient } from './client.js';
 import { DeliveryQueue, type PostResult } from './queue.js';
 import { BrowserStore } from './browser-store.js';
 import { resolveTarget, type Target } from './sentry.js';
-import type { BrowserOptions, Scope } from './types.js';
-export type { BrowserOptions, TraceEvent, Breadcrumb, Frame, RedactionOptions, DeliveryStats, Scope, SpanData } from './types.js';
+import type { AgentSpanTags, BrowserOptions, LatencyBreakdown, Scope, TraceSpanOptions } from './types.js';
+export type { BrowserOptions, TraceEvent, Breadcrumb, Frame, RedactionOptions, DeliveryStats, Scope, SpanData, TraceContext, AgentSpanTags, TraceSpanOptions, LatencyBreakdown } from './types.js';
 export type { BrowserOptions as Options } from './types.js';
 export { ScopeClient } from './client.js';
-export { redactEvent } from './privacy.js';
+export { redactEvent, redactText, redactData } from './privacy.js';
 export { registerSourceMap, clearSourceMaps, type RawSourceMap } from './sourcemaps.js';
 export { encodeEnvelope, toSentryEvent } from './sentry.js';
 class BrowserTransport extends DeliveryQueue {
+  private readonly apiKey?: string;
   constructor(target: Target, options: BrowserOptions) {
     super(target, options, options.durable ? new BrowserStore(options.durable, target.dsn ?? target.endpoint.href) : undefined, options.durable);
+    this.apiKey = options.apiKey;
   }
   protected post(body: string): Promise<PostResult> {
     return new Promise(resolve => {
@@ -21,8 +23,9 @@ class BrowserTransport extends DeliveryQueue {
         clearTimeout(timer); this.cancel = undefined; controller.abort(); resolve({ status, retryAfter });
       };
       const timer = setTimeout(() => done(), this.timeout); this.cancel = () => done();
-      void fetch(this.target.endpoint.href, { method: 'POST', body, credentials: 'omit', redirect: 'error', signal: controller.signal,
-        headers: { 'content-type': this.target.dsn ? 'text/plain' : 'application/json' } }).then(response => {
+      const headers: Record<string, string> = { 'content-type': this.target.dsn ? 'text/plain' : 'application/json' };
+      if (this.apiKey && !this.target.dsn) headers.authorization = `Bearer ${this.apiKey}`;
+      void fetch(this.target.endpoint.href, { method: 'POST', body, credentials: 'omit', redirect: 'error', signal: controller.signal, headers }).then(response => {
         const raw = response.headers.get('retry-after') ?? '';
         const hint = raw ? (/^\d+$/.test(raw) ? +raw * 1000 : Date.parse(raw) - Date.now()) : 0;
         void response.body?.cancel().catch(() => {}); done(response.status, Number.isNaN(hint) ? 0 : Math.max(0, hint));
@@ -64,6 +67,8 @@ export function setTag(key: string, value: string): void { client?.setTag(key, v
 export function addBreadcrumb(value: Parameters<ScopeClient['addBreadcrumb']>[0]): void { client?.addBreadcrumb(value); }
 export function withScope<T>(callback: (scope: ScopeClient) => T, initial?: Partial<Pick<Scope, 'tags' | 'breadcrumbs'>>): T { return (client ?? disabled).withScope(callback, initial); }
 export function startSpan<T>(options: { name: string; op?: string }, callback: (scope: ScopeClient) => T | Promise<T>): Promise<T> { return (client ?? disabled).startSpan(options, callback); }
+export function traceSpan<T>(options: TraceSpanOptions, callback: (scope: ScopeClient) => T | Promise<T>): Promise<T> { return (client ?? disabled).traceSpan(options, callback); }
+export function recordLatencyBreakdown(breakdown: LatencyBreakdown, tags?: AgentSpanTags): Record<string, string> { return (client ?? disabled).recordLatencyBreakdown(breakdown, tags); }
 export function flush(timeout?: number): Promise<boolean> { return client?.flush(timeout) ?? Promise.resolve(true); }
 export function persist(): Promise<boolean> { return client?.persist() ?? Promise.resolve(true); }
 export function getStats() { return (client ?? disabled).getStats(); }
@@ -72,3 +77,4 @@ export async function close(timeout = 2000): Promise<boolean> {
   if (!current) return true;
   current.detach(); try { return await current.flush(timeout); } finally { await current.transport.shutdown(); }
 }
+

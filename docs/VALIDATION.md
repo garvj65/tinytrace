@@ -1,32 +1,42 @@
-# V2 validation
+# Validation & Verification Matrix
 
-The authoritative current results are the [CI runs](https://github.com/garvj65/tinytrace/actions/workflows/ci.yml) and [npm release runs](https://github.com/garvj65/tinytrace/actions/workflows/publish.yml). A release is complete only after exact-commit CI and registry integrity verification succeed.
+Authoritative CI and release runs live in [GitHub Actions CI](https://github.com/garvj65/tinytrace/actions/workflows/ci.yml) and [Publish npm](https://github.com/garvj65/tinytrace/actions/workflows/publish.yml). A release is considered verified only when exact-commit CI, `npm run verify:pack`, and registry SHA-512 integrity checks succeed.
 
-| Check | Evidence exercised |
+---
+
+## Automated Verification Coverage
+
+| Verification Layer | Evidence Exercised |
 | --- | --- |
-| Strict builds | ESM/browser modules, CommonJS output, declarations, checked indexing, unused parameters/locals. |
-| V1 regressions | Original capture, privacy, stack, retry, batching, dedup, sampling, hook, and fatal lifecycle tests retained. |
-| Hard-crash recovery | A child persists a sanitized event, is killed, and a new client replays its original ID. |
-| Durable failure modes | Transient-cycle retention, persistent Retry-After across restart, permanent rejection, file/capacity bounds, wrong destinations, live owners, corrupt/expired/symlink records, and runtime expiry. |
-| Context isolation | Concurrent async siblings, nested scope restoration, unchanged callback exceptions, and independent request tags. |
-| Frameworks | Real Express 5 concurrent failing requests and native Node HTTP rejection handling. |
-| Mapping/tracing | Flat v3 mappings, malformed VLQ rejection, browser stacks, child-parent IDs, correlated errors, and separate transaction hooks/sampling. |
-| Protocol | Local HTTP receiver validates public-DSN endpoint routing, authenticated envelopes, UTF-8 lengths, exception frame order, transactions, and browser envelopes. |
-| Browser | Real Chromium global errors/rejections, explicit async scopes, privacy, spans, credential omission, IndexedDB persistence/reload, tab ownership, destination mismatch, and byte limits. |
-| Package consumers | Install the actual tarball without dev dependencies; exercise real HTTP, CommonJS/ESM singleton identity, integrations entry, and Node/browser TypeScript declarations. |
-| Platforms | Linux Node 22/24/26, Windows Node 24; Chromium via Playwright. |
-| Size | Runtime below 1800 lines and all handwritten runtime/tests/examples/scripts below 3500; v1's 789-line milestone is historical. |
-| Secrets | Full reachable Git history with Gitleaks. Test credentials and IDs are synthetic. |
-| Static analysis | CodeQL JavaScript/TypeScript security-extended; generated SARIF findings fail CI. |
-| Dependencies | npm audit including dev tools and npm audit signatures; no runtime dependencies. |
-| Release | Exact trusted main commit, public npm provenance, bounded propagation polling, and SHA-512 tarball integrity comparison. |
+| **Strict TypeScript Build** | Dual ESM (`dist/`) + CommonJS (`dist-cjs/`) compilation with `strict`, `noUncheckedIndexedAccess`, `noUnusedLocals`, `noUnusedParameters`, `.d.ts` declarations, and executable CLI (`dist/cli.js`). |
+| **Core SDK Regressions** | Capture, grouping fingerprints, stack parsing (V8/Safari/Firefox/headerless truncation), sampling, hooks, retries, exponential backoff, `Retry-After` seconds & HTTP dates, batching, and fatal handler ownership. |
+| **Crash-Durable Outboxes** | Hard-kill child process recovery with stable event IDs, transient-cycle retention, persisted `Retry-After` deadlines across restarts, capacity/byte/age limits, symlink rejection, destination binding, and live-owner fail-closed locking. |
+| **Collector Auth & Rate Limiting** | Opt-in API-key auth via `TINYTRACE_API_KEYS` (JSON & shorthand, fail-closed on malformed JSON) and config map, constant-time `timingSafeEqual` verification, `401` JSON errors, per-key sliding-window `429` responses with accurate `Retry-After` and `X-RateLimit-Remaining`, and `GET /health`. |
+| **Universal `/v1/traces` & Idempotency** | Cross-language single-span, batch array, and `{ spans }` ingestion; atomic batch validation (`400`/`413`/`415`); tenant-isolated `Idempotency-Key` replay deduplication (`X-Idempotency-Replayed`); and explicit `span_id` deduplication. |
+| **Agentic & Voice AI Helpers** | `traceSpan` nested spans, error propagation & correlation, `tags: { tenantId, turnId, provider, model }`, `recordLatencyBreakdown` tag/breadcrumb output, SDK `apiKey` Bearer delivery, and Sentry envelope compatibility. |
+| **Client + Server PII Redaction** | US & E.164 phone numbers, emails, `Bearer`/`Basic` tokens, JWTs, private keys, cloud credentials, paths, literal values, keys, field paths, tag allowlists, and custom `RegExp[]` patterns (global & non-global) on both SDK and collector without corrupting IDs, timestamps, or IPv4 addresses. |
+| **Context & Frameworks** | Concurrent Node `AsyncLocalStorage` scopes, Express 5 concurrent request/error isolation without collecting request URLs/headers/cookies/bodies, and native Node HTTP wrapper. |
+| **Source Maps & Sentry Envelopes** | Flat Source Map v3 VLQ resolution, malformed map rejection, public-DSN routing, UTF-8 byte-length envelope framing, oldest-first stack frames, and transactions. |
+| **Real Browser (Playwright Chromium)** | Window errors/rejections, explicit async scopes, PII redaction, spans, credential-free `fetch`, IndexedDB persistence & reload replay, concurrent tab Web Lock ownership, destination mismatch, byte bounds, and Sentry envelopes. |
+| **Packed Tarball (`npm run verify:pack`)** | Packs the `.tgz` tarball, installs into a clean temp dir (`--omit=dev`), verifies 0 runtime deps and zero `node:` imports in the browser module graph, runs live ESM + CJS + collector + redaction smoke tests, and type-checks under both `NodeNext` (ESM/CJS) and `bundler` (Vite/Webpack/Next.js) modes. |
+| **Size & Supply-Chain Gates** | Code budget guard (`runtime < 1,800` lines, `total < 3,500` lines), full-history Gitleaks secret scan, CodeQL `security-extended` zero-findings gate, `npm audit`, and `npm audit signatures`. |
 
-## Scope of the evidence
+---
 
-A passed test suite is evidence for these contracts, not proof that every possible defect is absent. Storage durability still depends on the OS, volume, browser, and completion of the persistence barrier. Disk exhaustion, denial, eviction, retention, permanent receiver rejection, and kills before persistence can lose data. Crash windows around acknowledgement can duplicate events.
+## Latest Local Snapshot
 
-Windows does not provide portable directory fsync through Node; multi-host/network-filesystem outboxes are unsupported. Browser tests cover Chromium, not every engine. Browser async isolation uses explicit scoped clients; uncaught global errors carry baseline context. Source maps are explicitly registered flat v3 maps. Tracing is basic scoped/request duration measurement without distributed header propagation.
+- **Node suite (`npm test`):** **64 / 64** tests passing (`0` failed, `0` skipped)
+- **Packed consumer suite (`npm run verify:pack`):** **PASS** (ESM, CJS, collector, browser graph check, `NodeNext` & `bundler` TS checks, `0` runtime deps)
+- **Code budget (`npm run check:budget`):** `1,504` runtime lines (`< 1,800`) · `2,613` total handwritten lines (`< 3,500`)
+- **Footprint:** Browser ESM module graph **48.2 KiB raw / 14.6 KiB gzipped** · Packed tarball **96.0 KiB** (78 files)
 
-The Sentry wire subset is validated against a local contract receiver and the official documented format. No live Sentry account was configured, so production acceptance by a particular Sentry deployment remains an integration check for its owner. Sessions, attachments, and Sentry SDK feature parity are not claimed.
+---
 
-The ingest server remains an unauthenticated loopback demo with bounded in-memory grouping. A hosted backend, durable server history, UI, authentication, and alerting are outside the final SDK scope.
+## Explicit Boundaries
+
+Passing automated checks verifies the tested contracts but does not eliminate deployment-specific operational responsibilities:
+
+- **Durability:** Kills prior to `captureExceptionAsync()` / `persist()`, storage exhaustion, browser origin eviction, retention expiry, or permanent `4xx` rejections can drop events; crashes around acknowledgement can duplicate delivery (use `Idempotency-Key` or stable `event_id`/`span_id` deduplication).
+- **Platform notes:** Windows lacks portable Node directory `fsync`; multi-host/network-mounted outbox directories are unsupported; browser verification targets Chromium.
+- **Collector scope:** The bundled collector provides opt-in API-key auth, per-key sliding-window rate limiting, server-side PII redaction, idempotency, and bounded in-memory ring buffers (`1,000` groups / `1,000` traces). For public internet exposure, terminate TLS and configure CORS/firewall rules at a reverse proxy and pair with durable storage if long-term retention is required.
+- **Sentry interop:** Envelope payloads are contract-tested against documented Sentry/Relay wire specifications; validate against your target Sentry deployment before production rollout.

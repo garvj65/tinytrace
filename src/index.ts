@@ -3,10 +3,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { ScopeClient } from './client.js';
 import { resolveTarget } from './sentry.js';
 import { Transport } from './transport.js';
-import { bounded, type Options, type Scope } from './types.js';
-export type { Options, TraceEvent, Breadcrumb, Frame, RedactionOptions, DurableOptions, DeliveryStats, Scope, SpanData, TraceContext } from './types.js';
+import { bounded, type AgentSpanTags, type LatencyBreakdown, type Options, type Scope, type TraceSpanOptions } from './types.js';
+export type { Options, TraceEvent, Breadcrumb, Frame, RedactionOptions, DurableOptions, DeliveryStats, Scope, SpanData, TraceContext, AgentSpanTags, TraceSpanOptions, LatencyBreakdown } from './types.js';
 export { ScopeClient } from './client.js';
-export { redactEvent } from './privacy.js';
+export { redactEvent, redactText, redactData } from './privacy.js';
 export { registerSourceMap, clearSourceMaps, type RawSourceMap } from './sourcemaps.js';
 export { encodeEnvelope, toSentryEvent } from './sentry.js';
 
@@ -84,6 +84,12 @@ export function withScope<T>(callback: (scope: ScopeClient) => T, initial?: Part
 }
 export function startSpan<T>(options: { name: string; op?: string }, callback: (scope: ScopeClient) => T | Promise<T>): Promise<T> {
   return (client ?? disabled).startSpan(options, callback);
+}
+export function traceSpan<T>(options: TraceSpanOptions, callback: (scope: ScopeClient) => T | Promise<T>): Promise<T> {
+  return (client ?? disabled).traceSpan(options, callback);
+}
+export function recordLatencyBreakdown(breakdown: LatencyBreakdown, tags?: AgentSpanTags): Record<string, string> {
+  return (client ?? disabled).recordLatencyBreakdown(breakdown, tags);
 }
 export function flush(timeout = 2000): Promise<boolean> { return client?.flush(timeout) ?? Promise.resolve(true); }
 export function persist(): Promise<boolean> { return client?.persist() ?? Promise.resolve(true); }
